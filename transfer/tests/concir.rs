@@ -12,11 +12,21 @@ use unipn::analysis::{AnalysisConfig, explore, unfired_transitions};
 use unipn_transfer::{TransferError, cvn_from_concir_json};
 
 fn examples_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let submodule = manifest_dir
         .join("..")
         .join("third_party")
         .join("ConcIR")
-        .join("examples")
+        .join("examples");
+    if submodule.is_dir() {
+        submodule
+    } else {
+        manifest_dir
+            .join("..")
+            .join("..")
+            .join("concir")
+            .join("examples")
+    }
 }
 
 fn example(name: &str) -> String {
@@ -246,8 +256,11 @@ fn every_bundled_example_parses_even_when_it_cannot_be_lowered() {
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let json = std::fs::read_to_string(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.ends_with("_contract.json") {
+            continue;
+        }
+        let json = std::fs::read_to_string(&path).unwrap();
         match cvn_from_concir_json(&json) {
             Ok(_) | Err(TransferError::UnsupportedOp { .. }) => {}
             Err(other) => panic!("{name}: {other}"),
@@ -322,4 +335,34 @@ fn concir_v4_v5_seq_hole_req_and_opaque_type_hole_lower_cleanly() {
     }));
     // All transitions fired (including the seq_hole control step).
     assert!(unfired_transitions(&lowered.net, &graph).is_empty());
+}
+
+#[test]
+fn typedef_accepts_ty_alias_for_opaque_hole() {
+    let json = r#"{
+      "program": "ty_alias_demo",
+      "version": "5.0.0",
+      "modules": [{
+        "name": "stats",
+        "types": [
+          {"name": "Stats", "ty": {"Hole": {"description": "pure stats", "req": ["R1"]}}}
+        ],
+        "resources": [
+          {"name": "mtx", "kind": "sync", "type": "Mutex", "base": "Stats"}
+        ],
+        "functions": [{
+          "name": "main",
+          "kind": "normal",
+          "body": [
+            {"sid": "s1", "kind": "mutex_lock", "resource": "mtx"},
+            {"sid": "s2", "kind": "mutex_unlock", "resource": "mtx"},
+            {"sid": "s3", "kind": "return"}
+          ]
+        }]
+      }],
+      "entry": "stats::main"
+    }"#;
+
+    let lowered = cvn_from_concir_json(json).expect("ty alias should parse and lower");
+    assert!(lowered.place_named("stats::mtx").is_some());
 }

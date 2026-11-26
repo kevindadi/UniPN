@@ -65,7 +65,7 @@ pub struct Module {
 #[derive(Clone, Debug, Deserialize)]
 pub struct TypeDef {
     pub name: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", alias = "ty")]
     pub ty: BaseType,
     #[serde(default)]
     pub req: Vec<String>,
