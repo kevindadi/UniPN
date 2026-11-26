@@ -43,17 +43,32 @@ pub struct Program {
     pub entry: String,
 }
 
-/// One module: its resources, its lock/variable protection table, and its
-/// functions.
+/// One module: its named types, its resources, its lock/variable protection
+/// table, and its functions.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Module {
     pub name: String,
+    #[serde(default)]
+    pub types: Vec<TypeDef>,
     #[serde(default)]
     pub resources: Vec<Resource>,
     #[serde(default)]
     pub protection: Vec<Protection>,
     #[serde(default)]
     pub functions: Vec<Function>,
+    #[serde(default)]
+    pub req: Vec<String>,
+}
+
+/// A module-level named type declaration, including opaque `Hole` types in
+/// ConcIR v5.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TypeDef {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: BaseType,
+    #[serde(default)]
+    pub req: Vec<String>,
 }
 
 /// A resource declaration. `kind` splits the two worlds this crate cares about:
@@ -78,6 +93,8 @@ pub struct Resource {
     /// Channel only: in-flight payload slots. `0` is a rendezvous.
     #[serde(default)]
     pub capacity: Option<i64>,
+    #[serde(default)]
+    pub req: Vec<String>,
 }
 
 impl Resource {
@@ -134,6 +151,11 @@ impl BaseType {
         };
         Some((lo.as_i64()?, hi.as_i64()?))
     }
+
+    /// True when this type is a ConcIR v5 opaque `{"Hole": ...}` type.
+    pub fn is_hole(&self) -> bool {
+        matches!(self, Self::Complex(value) if value.get("Hole").is_some())
+    }
 }
 
 /// Which lock protects which shared variable.
@@ -186,6 +208,8 @@ pub struct Function {
     /// Statement list. A non-control statement falls through to the next entry.
     #[serde(default)]
     pub body: Vec<Stmt>,
+    #[serde(default)]
+    pub req: Vec<String>,
 }
 
 impl Function {
@@ -197,10 +221,44 @@ impl Function {
     }
 }
 
+/// One modeled variable update attached to a [`Op::SeqHole`].
+///
+/// Accepts either ConcIR v4/v5 object form `{"target": "x", "expr": "..."}`
+/// (with optional `expr`) or a bare variable name string `"x"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeledUpdate {
+    pub target: String,
+    pub expr: String,
+}
+
+impl<'de> Deserialize<'de> for ModeledUpdate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Obj {
+                target: String,
+                #[serde(default)]
+                expr: String,
+            },
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Name(target) => Ok(Self {
+                target,
+                expr: String::new(),
+            }),
+            Raw::Obj { target, expr } => Ok(Self { target, expr }),
+        }
+    }
+}
+
 /// One CFG node: a `sid` plus the flattened, `kind`-tagged operation.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Stmt {
     pub sid: String,
+    #[serde(default)]
+    pub req: Vec<String>,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -230,6 +288,25 @@ pub enum Op {
         writes: Vec<String>,
         #[serde(default)]
         desc: String,
+    },
+    #[serde(rename = "seq_hole")]
+    SeqHole {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        desc: String,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        reads: Vec<String>,
+        #[serde(default)]
+        writes: Vec<String>,
+        #[serde(default)]
+        updates_modeled: Vec<ModeledUpdate>,
+        #[serde(default)]
+        expected_type: Option<String>,
+        #[serde(default)]
+        req: Vec<String>,
     },
     #[serde(rename = "atomic_load")]
     AtomicLoad { resource: String, dst: String },
@@ -341,6 +418,7 @@ impl Op {
             Self::ReadShared { .. } => "read_shared",
             Self::WriteShared { .. } => "write_shared",
             Self::AbstractStep { .. } => "abstract_step",
+            Self::SeqHole { .. } => "seq_hole",
             Self::AtomicLoad { .. } => "atomic_load",
             Self::AtomicStore { .. } => "atomic_store",
             Self::AtomicCas { .. } => "atomic_cas",

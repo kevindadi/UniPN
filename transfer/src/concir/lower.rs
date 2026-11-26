@@ -405,6 +405,48 @@ impl<'a> Lowering<'a> {
                 self.step(at, "", TransitionKind::Sequential, pre, next, Some(update));
             }
 
+            Op::SeqHole {
+                id,
+                desc,
+                summary,
+                writes,
+                updates_modeled,
+                ..
+            } => {
+                // A sequential hole is an un-filled pure computation site.
+                // Over-approximate every modeled variable it updates to
+                // `Val::Unknown` and record the degradation in the report.
+                let mut update = VarUpdate::new();
+                for u in updates_modeled {
+                    let key = self.store_key(at, &u.target);
+                    update.insert(key, Expr::Lit(Val::Unknown));
+                }
+                for write in writes {
+                    let is_modeled_slot = self.functions[&at.scope].slots.contains(write);
+                    let is_shared_var = self
+                        .program
+                        .resource(at.module, write)
+                        .is_some_and(|(_, r)| r.is_var());
+                    if is_modeled_slot || is_shared_var {
+                        let key = self.store_key(at, write);
+                        update.entry(key).or_insert(Expr::Lit(Val::Unknown));
+                    }
+                }
+                let note = summary
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!desc.is_empty()).then_some(desc.as_str()))
+                    .unwrap_or(id.as_str());
+                self.report.degraded.push(Degraded {
+                    scope: at.scope.clone(),
+                    sid: at.sid.to_owned(),
+                    role: "seq_hole",
+                    source: note.to_owned(),
+                });
+                let update_opt = (!update.is_empty()).then_some(update);
+                self.step(at, "", TransitionKind::Sequential, pre, next, update_opt);
+            }
+
             Op::MutexLock { resource } => {
                 let lock = self.counted_place(at, resource)?;
                 let t = self.step(at, "", TransitionKind::Lock, pre, next, None);

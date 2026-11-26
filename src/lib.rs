@@ -63,8 +63,11 @@ pub mod timed;
 pub mod tpn;
 
 pub use analysis::{
-    AnalysisConfig, Counterexample, FiringStep, NetLike, PropertyViolation, ReachabilityGraph,
-    SearchStrategy, Semantics, conflict_sets, explore, find_deadlocks, unfired_transitions,
+    AnalysisConfig, Counterexample, CtlFormula, DivergenceWitness, FairnessConstraint, FiringStep,
+    LassoTrace, LtlFormula, NetLike, PropertyViolation, ReachabilityGraph, SearchStrategy,
+    Semantics, StutteringResult, StutteringWitness, TemporalCheckResult, check_ctl,
+    check_ctl_graph, check_ltl, check_ltl_graph, check_net_refinement, check_stuttering_refinement,
+    conflict_sets, explain_ctl, explain_ltl, explore, find_deadlocks, unfired_transitions,
 };
 pub use cvn::expr::{BoolExpr, CmpOp, ConcreteVal, Expr, Op, Val, VarUpdate};
 pub use cvn::{

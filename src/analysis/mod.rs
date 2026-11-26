@@ -29,10 +29,21 @@ mod hash;
 pub mod invariants;
 pub mod labels;
 pub mod pt;
+pub mod refinement;
+pub mod temporal;
 #[cfg(feature = "timed")]
 pub mod timed;
 #[cfg(feature = "timed")]
 pub mod tpn;
+
+pub use refinement::{
+    DivergenceWitness, StutteringResult, StutteringWitness, check_net_refinement,
+    check_stuttering_refinement,
+};
+pub use temporal::{
+    CtlFormula, FairnessConstraint, LassoTrace, LtlFormula, TemporalCheckResult, check_ctl,
+    check_ctl_graph, check_ltl, check_ltl_graph, explain_ctl, explain_ltl,
+};
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 

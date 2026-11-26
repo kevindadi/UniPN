@@ -254,3 +254,72 @@ fn every_bundled_example_parses_even_when_it_cannot_be_lowered() {
         }
     }
 }
+
+#[test]
+fn concir_v4_v5_seq_hole_req_and_opaque_type_hole_lower_cleanly() {
+    let json = r#"{
+      "program": "v5_demo",
+      "version": "5.0.0",
+      "modules": [{
+        "name": "orderbook",
+        "req": ["R1"],
+        "types": [
+          {"name": "Book", "type": {"Hole": {"description": "order book state", "req": ["R9"]}}}
+        ],
+        "resources": [
+          {"name": "mtx", "kind": "sync", "type": "Mutex", "base": "Book", "req": ["R2"]},
+          {"name": "count", "kind": "var", "type": "Var", "base": {"Int": [0, 4]}, "init": 0, "req": ["R3"]}
+        ],
+        "functions": [{
+          "name": "main",
+          "kind": "normal",
+          "req": ["R1"],
+          "locals": [
+            {"name": "ok", "type": "Bool", "modeled": true, "init": false}
+          ],
+          "body": [
+            {"sid": "s1", "kind": "mutex_lock", "resource": "mtx", "req": ["R2"]},
+            {
+              "sid": "s2",
+              "kind": "seq_hole",
+              "id": "h1",
+              "summary": "match incoming order",
+              "expected_type": "bool",
+              "reads": ["count"],
+              "writes": ["count", "ok"],
+              "updates_modeled": [
+                {"target": "count", "expr": "count + 1"},
+                "ok"
+              ],
+              "req": ["R3"]
+            },
+            {"sid": "s3", "kind": "mutex_unlock", "resource": "mtx"},
+            {"sid": "s4", "kind": "return"}
+          ]
+        }]
+      }],
+      "entry": "orderbook::main"
+    }"#;
+
+    let lowered = cvn_from_concir_json(json).unwrap();
+    assert_eq!(lowered.report.degraded.len(), 1);
+    assert_eq!(lowered.report.degraded[0].role, "seq_hole");
+    assert_eq!(lowered.report.degraded[0].sid, "s2");
+    assert_eq!(lowered.report.degraded[0].source, "match incoming order");
+
+    let graph = explore(
+        &lowered.net,
+        lowered.initial.clone(),
+        &AnalysisConfig::default(),
+    );
+    assert!(!graph.truncated);
+    assert!(find_deadlocks(&lowered.net, &graph).is_empty());
+
+    // After firing the seq_hole, the modeled shared var `orderbook::count` becomes Unknown
+    // (over-approximating any fill expression).
+    assert!(graph.states.iter().any(|st| {
+        st.extra.vars.get("orderbook::count") == Some(&unipn::cvn::expr::Val::Unknown)
+    }));
+    // All transitions fired (including the seq_hole control step).
+    assert!(unfired_transitions(&lowered.net, &graph).is_empty());
+}
