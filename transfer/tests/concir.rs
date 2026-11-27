@@ -144,12 +144,20 @@ fn producer_consumer_has_no_deadlock_and_no_dead_step() {
         assert!(!never_fired.contains(&t), "{arm} never fired");
     }
 
-    // Both notification outcomes are explored: delivered when the consumer is
-    // already waiting, lost when it is not.
-    for outcome in ["main::producer@s3", "main::producer@s3#lost"] {
-        let t = lowered.transition_named(outcome).unwrap();
-        assert!(!never_fired.contains(&t), "{outcome} never fired");
-    }
+    // `producer@s3` is `condvar_notify_all`: with first-class `Broadcast`,
+    // a single transition handles both 0 waiters (no-op) and N waiters.
+    let notify_all = lowered.transition_named("main::producer@s3").unwrap();
+    assert!(
+        !never_fired.contains(&notify_all),
+        "main::producer@s3 never fired"
+    );
+    assert!(
+        lowered
+            .net
+            .arcs_for(notify_all)
+            .any(|a| matches!(a.direction, unipn::ArcDir::Broadcast { .. })),
+        "main::producer@s3 must carry a Broadcast arc"
+    );
 
     // Nothing is behaviorally dead anywhere in the program.
     let dead = find_dead_transitions(&lowered.net, &graph);

@@ -55,6 +55,8 @@ pub fn lower(program: &Program, config: &LoweringConfig) -> Result<Lowered, Tran
         builder: CvnBuilder::new(),
         report: LoweringReport::default(),
         sync: BTreeMap::new(),
+        condvar_waits: BTreeMap::new(),
+        condvar_sites: BTreeMap::new(),
         functions: BTreeMap::new(),
     };
 
@@ -77,24 +79,21 @@ enum Sync {
     /// A mutex, an rwlock, a semaphore, or a channel: one place whose tokens are
     /// the free permits (or the buffered messages).
     Counted(PlaceId),
-    /// A condvar needs two counts, because one place cannot say both "somebody
-    /// is waiting" and "a notification is pending".
-    Condvar { waiters: PlaceId, signals: PlaceId },
+    /// Condvar has zero resource places; its sleep/reacquire control places live
+    /// on each `condvar_wait` statement inside `condvar_waits` / `condvar_sites`.
+    Condvar,
 }
 
 impl Sync {
     fn counted(&self) -> Option<PlaceId> {
         match self {
             Self::Counted(place) => Some(*place),
-            Self::Condvar { .. } => None,
+            Self::Condvar => None,
         }
     }
 
-    fn condvar(&self) -> Option<(PlaceId, PlaceId)> {
-        match self {
-            Self::Condvar { waiters, signals } => Some((*waiters, *signals)),
-            Self::Counted(_) => None,
-        }
+    fn is_condvar(&self) -> bool {
+        matches!(self, Self::Condvar)
     }
 }
 
@@ -115,6 +114,10 @@ struct Lowering<'a> {
     report: LoweringReport,
     /// `module::resource` → its places.
     sync: BTreeMap<String, Sync>,
+    /// `(module::function, sid)` → `(:waiting, :reacquire)` plain `BasicBlock` places.
+    condvar_waits: BTreeMap<(String, String), (PlaceId, PlaceId)>,
+    /// `module::condvar` → all `(:waiting, :reacquire)` pairs across every wait site.
+    condvar_sites: BTreeMap<String, Vec<(PlaceId, PlaceId)>>,
     /// `module::function` → its places.
     functions: BTreeMap<String, FnPlaces>,
 }
@@ -159,15 +162,8 @@ impl<'a> Lowering<'a> {
         let name = fq(module, &resource.name);
         let places = match resource.res_type.as_str() {
             "Condvar" => {
-                let waiters = self.builder.add_place(
-                    format!("{name}@waiters"),
-                    PlaceKind::Resource(ResourceType::Condvar),
-                );
-                let signals = self.builder.add_place(
-                    format!("{name}@signals"),
-                    PlaceKind::Resource(ResourceType::Condvar),
-                );
-                Sync::Condvar { waiters, signals }
+                self.condvar_sites.entry(name.clone()).or_default();
+                Sync::Condvar
             }
             "Semaphore" => {
                 let count = resource.permits(1);
@@ -241,6 +237,24 @@ impl<'a> Lowering<'a> {
                         PlaceKind::Control(ControlSub::BasicBlock),
                     );
                     stmts.insert(stmt.sid.clone(), place);
+                    if let Op::CondvarWait { condvar, .. } = &stmt.op {
+                        let waiting = self.builder.add_place(
+                            format!("{scope}@{}:waiting", stmt.sid),
+                            PlaceKind::Control(ControlSub::BasicBlock),
+                        );
+                        let reacquire = self.builder.add_place(
+                            format!("{scope}@{}:reacquire", stmt.sid),
+                            PlaceKind::Control(ControlSub::BasicBlock),
+                        );
+                        self.condvar_waits
+                            .insert((scope.clone(), stmt.sid.clone()), (waiting, reacquire));
+                        if let Some((owner, res)) = self.program.resource(&module.name, condvar) {
+                            self.condvar_sites
+                                .entry(fq(&owner.name, &res.name))
+                                .or_default()
+                                .push((waiting, reacquire));
+                        }
+                    }
                 }
 
                 let slots = function.modeled_slots().map(str::to_owned).collect();
@@ -541,19 +555,11 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    /// `condvar_wait`: release the lock, register as a waiter, and take the lock
-    /// back after a notification.
+    /// `condvar_wait`: release the lock, park in `:waiting`, and re-acquire the
+    /// lock on `:reacquire` once a notification moves the token there.
     ///
-    /// Three transitions, because those are three separately observable events:
-    /// a thread that has released the lock but not yet been notified is in a
-    /// different situation from one that has been notified but cannot get the
-    /// lock back.
-    ///
-    /// Both intermediate places are plain `BasicBlock`s; which of the two a
-    /// stuck token means trouble on is read off the transitions leading out of
-    /// it, via `Net::is_wait_point` — `:waiting` can only be left by `#wake`, so
-    /// a token there is a lost notification, while `:reacquire` leads into an
-    /// acquire, so a token there is contending for the lock.
+    /// No `Condvar` resource places are created: both `:waiting` and
+    /// `:reacquire` are plain `Control(ControlSub::BasicBlock)` places.
     fn lower_condvar_wait(
         &mut self,
         at: &At,
@@ -562,17 +568,18 @@ impl<'a> Lowering<'a> {
         pre: PlaceId,
         next: PlaceId,
     ) -> Result<(), TransferError> {
-        let (waiters, signals) = self.condvar_places(at, condvar)?;
+        let _cv = self.condvar_fqn(at, condvar)?;
         let lock = self.counted_place(at, lock)?;
-
-        let waiting = self.builder.add_place(
-            format!("{}:waiting", at.label()),
-            PlaceKind::Control(ControlSub::BasicBlock),
-        );
-        let holding = self.builder.add_place(
-            format!("{}:reacquire", at.label()),
-            PlaceKind::Control(ControlSub::BasicBlock),
-        );
+        let (waiting, holding) = self
+            .condvar_waits
+            .get(&(at.scope.clone(), at.sid.to_owned()))
+            .copied()
+            .ok_or_else(|| TransferError::UnknownResource {
+                scope: at.scope.clone(),
+                sid: at.sid.to_owned(),
+                name: condvar.to_owned(),
+                expected: "condvar",
+            })?;
 
         let enter = self.transition(
             format!("{}#enter", at.label()),
@@ -582,21 +589,7 @@ impl<'a> Lowering<'a> {
         );
         self.builder.add_input_arc(pre, enter, 1, BoolExpr::True);
         self.builder.add_output_arc(enter, waiting, 1, None);
-        self.builder.add_output_arc(enter, waiters, 1, None);
         self.builder.add_output_arc(enter, lock, 1, None);
-
-        // The net keeps one signal count, so it cannot tell a `notify` from a
-        // `notify_all`; waking is one transition either way.
-        let wake = self.transition(
-            format!("{}#wake", at.label()),
-            TransitionKind::CondvarWakeByNotify,
-            &at.scope,
-            at.sid,
-        );
-        self.builder.add_input_arc(waiting, wake, 1, BoolExpr::True);
-        self.builder.add_input_arc(signals, wake, 1, BoolExpr::True);
-        self.builder.add_input_arc(waiters, wake, 1, BoolExpr::True);
-        self.builder.add_output_arc(wake, holding, 1, None);
 
         let reacquire = self.transition(
             format!("{}#reacquire", at.label()),
@@ -613,13 +606,14 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    /// `condvar_notify` / `condvar_notify_all`: two transitions, one for a
-    /// notification that reaches a waiter and one for a notification that had
-    /// nobody to reach.
+    /// `condvar_notify` / `condvar_notify_all`:
     ///
-    /// The read arc on the waiter count is what keeps a signal from outliving
-    /// its waiter; the inhibitor arc on the lost variant is its exact
-    /// complement, so control always continues either way.
+    /// - `notify_one`: one wake transition per `condvar_wait` site moving a
+    ///   waiter directly `:waiting -> :reacquire`, plus a `#lost` transition
+    ///   with `Inhibitor` arcs when all `:waiting` places are empty (no-op).
+    /// - `notify_all`: a single transition equipped with `ArcDir::Broadcast`
+    ///   arcs flushing every `:waiting` site into its matching `:reacquire`
+    ///   (`0` tokens = natural no-op).
     fn lower_notify(
         &mut self,
         at: &At,
@@ -628,27 +622,53 @@ impl<'a> Lowering<'a> {
         next: PlaceId,
         all: bool,
     ) -> Result<(), TransferError> {
-        let (waiters, signals) = self.condvar_places(at, condvar)?;
-        let (delivered, lost) = if all {
-            (
-                TransitionKind::CondvarNotifyAll,
-                TransitionKind::CondvarNotifyAllLost,
-            )
-        } else {
-            (
-                TransitionKind::CondvarNotify,
-                TransitionKind::CondvarNotifyLost,
-            )
-        };
+        let cv_fqn = self.condvar_fqn(at, condvar)?;
+        let sites = self
+            .condvar_sites
+            .get(&cv_fqn)
+            .cloned()
+            .unwrap_or_default();
 
-        let t = self.step(at, "", delivered, pre, next, None);
-        self.builder
-            .add_arc(waiters, t, ArcDir::Read, 1, CvnArcKind::Plain);
-        self.builder.add_output_arc(t, signals, 1, None);
+        if all {
+            let t = self.step(at, "", TransitionKind::CondvarNotifyAll, pre, next, None);
+            for (waiting, reacquire) in sites {
+                self.builder
+                    .add_arc(waiting, t, ArcDir::Broadcast { to: reacquire }, 1, CvnArcKind::Plain);
+            }
+            return Ok(());
+        }
 
-        let l = self.step(at, "#lost", lost, pre, next, None);
-        self.builder
-            .add_arc(waiters, l, ArcDir::Inhibitor, 1, CvnArcKind::Plain);
+        let family = (!sites.is_empty()).then(|| at.label());
+        for (idx, &(waiting, reacquire)) in sites.iter().enumerate() {
+            let suffix = if idx == 0 {
+                String::new()
+            } else {
+                format!("#wake{idx}")
+            };
+            let t = self.step(at, &suffix, TransitionKind::CondvarNotify, pre, next, None);
+            if let Some(fam) = &family {
+                self.builder.set_family(t, fam.clone());
+            }
+            self.builder.add_input_arc(waiting, t, 1, BoolExpr::True);
+            self.builder.add_output_arc(t, reacquire, 1, None);
+        }
+
+        let lost_suffix = if sites.is_empty() { "" } else { "#lost" };
+        let l = self.step(
+            at,
+            lost_suffix,
+            TransitionKind::CondvarNotifyLost,
+            pre,
+            next,
+            None,
+        );
+        if let Some(fam) = family {
+            self.builder.set_family(l, fam);
+        }
+        for (waiting, _) in sites {
+            self.builder
+                .add_arc(waiting, l, ArcDir::Inhibitor, 1, CvnArcKind::Plain);
+        }
 
         Ok(())
     }
@@ -775,15 +795,18 @@ impl<'a> Lowering<'a> {
             })
     }
 
-    fn condvar_places(&self, at: &At, name: &str) -> Result<(PlaceId, PlaceId), TransferError> {
-        self.sync_places(at, name, "condvar")?
-            .condvar()
-            .ok_or_else(|| TransferError::UnknownResource {
+    fn condvar_fqn(&self, at: &At, name: &str) -> Result<String, TransferError> {
+        let sync = self.sync_places(at, name, "condvar")?;
+        if !sync.is_condvar() {
+            return Err(TransferError::UnknownResource {
                 scope: at.scope.clone(),
                 sid: at.sid.to_owned(),
                 name: name.to_owned(),
                 expected: "condvar",
-            })
+            });
+        }
+        let (module, resource) = self.program.resource(at.module, name).unwrap();
+        Ok(fq(&module.name, &resource.name))
     }
 
     fn sync_places(
