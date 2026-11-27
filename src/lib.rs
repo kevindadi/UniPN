@@ -56,6 +56,7 @@
 
 pub mod analysis;
 pub mod cvn;
+pub mod hln;
 pub mod labeled;
 pub mod net;
 pub mod pt;
@@ -63,16 +64,23 @@ pub mod timed;
 pub mod tpn;
 
 pub use analysis::{
-    AnalysisConfig, Counterexample, CtlFormula, DivergenceWitness, FairnessConstraint, FiringStep,
-    LassoTrace, LtlFormula, NetLike, PropertyViolation, ReachabilityGraph, SearchStrategy,
-    Semantics, StutteringResult, StutteringWitness, TemporalCheckResult, check_ctl,
-    check_ctl_graph, check_ltl, check_ltl_graph, check_net_refinement, check_stuttering_refinement,
-    conflict_sets, explain_ctl, explain_ltl, explore, find_deadlocks, unfired_transitions,
+    AnalysisConfig, BugKind, Counterexample, CtlFormula, DivergenceWitness, FairnessConstraint,
+    FiringStep, HlnObligationView, LassoTrace, LtlFormula, NetLike, ObligationReport,
+    ObligationStateView, ObligationViolation, PropertyViolation, ReachabilityGraph,
+    SearchStrategy, Semantics, StutteringResult, StutteringWitness, TemporalCheckResult,
+    check_ctl, check_ctl_graph, check_hln_obligations, check_ltl, check_ltl_graph,
+    check_net_refinement, check_obligations_graph, check_stuttering_refinement, conflict_sets,
+    explain_ctl, explain_ltl, explore, find_deadlocks, unfired_transitions,
 };
 pub use cvn::expr::{BoolExpr, CmpOp, ConcreteVal, Expr, Op, Val, VarUpdate};
 pub use cvn::{
     CvnArcKind, CvnBuilder, CvnExtra, CvnNet, CvnState, CvnTransition, PlaceKind, ResourceType,
     TransitionKind, VarStore,
+};
+pub use hln::{
+    ControlToken, HlnAlloc, HlnArcKind, HlnBuilder, HlnFrame, HlnNet, HlnPlaceKind, HlnResource,
+    HlnRetAddr, HlnScope, HlnState, HlnTransition, HlnTransitionKind, HlnVal, LockHoldMode,
+    RwState, WaitTag, canonicalize_state, explore_hln, state_key,
 };
 pub use labeled::{LabeledBuilder, LabeledNet, Tag};
 pub use net::{
