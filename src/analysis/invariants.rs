@@ -261,11 +261,26 @@ pub fn p_invariant_status<PK: PlaceCapacity, TK, AK>(
     semiflow: &PSemiflow,
     initial: &Marking,
 ) -> InvariantStatus {
-    let reset: Vec<PlaceId> = semiflow
+    let mut reset: Vec<PlaceId> = semiflow
         .support()
         .filter(|&p| net.arcs_at(p).any(|a| a.direction == ArcDir::Reset))
         .collect();
+    for arc in net.arcs() {
+        if let ArcDir::Broadcast { to } = arc.direction {
+            let y_from = semiflow.coefficient(arc.place);
+            let y_to = semiflow.coefficient(to);
+            if y_from != y_to {
+                if y_from > 0 && !reset.contains(&arc.place) {
+                    reset.push(arc.place);
+                }
+                if y_to > 0 && !reset.contains(&to) {
+                    reset.push(to);
+                }
+            }
+        }
+    }
     if !reset.is_empty() {
+        reset.sort_by_key(|p| p.index());
         return InvariantStatus::ResetInSupport(reset);
     }
 
@@ -277,7 +292,12 @@ pub fn p_invariant_status<PK: PlaceCapacity, TK, AK>(
             let Some(capacity) = net.capacity_of(p) else {
                 return false;
             };
-            if !net.arcs_at(p).any(|a| a.direction == ArcDir::Output) {
+            let receives_output = net.arcs().iter().any(|a| match a.direction {
+                ArcDir::Output => a.place == p,
+                ArcDir::Broadcast { to } => to == p,
+                _ => false,
+            });
+            if !receives_output {
                 return false;
             }
             total.is_none_or(|total| total / u128::from(y) > capacity as u128)

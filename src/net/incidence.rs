@@ -52,6 +52,7 @@ pub struct Incidence {
     read: Vec<Vec<(PlaceId, usize)>>,
     inhibitor: Vec<Vec<(PlaceId, usize)>>,
     reset: Vec<Vec<(PlaceId, usize)>>,
+    broadcast: Vec<Vec<(PlaceId, PlaceId)>>,
     consumers: Vec<Vec<(TransitionId, usize)>>,
     producers: Vec<Vec<(TransitionId, usize)>>,
     readers: Vec<Vec<(TransitionId, usize)>>,
@@ -71,6 +72,7 @@ impl Incidence {
             read: vec![Vec::new(); n_t],
             inhibitor: vec![Vec::new(); n_t],
             reset: vec![Vec::new(); n_t],
+            broadcast: vec![Vec::new(); n_t],
             consumers: vec![Vec::new(); n_p],
             producers: vec![Vec::new(); n_p],
             readers: vec![Vec::new(); n_p],
@@ -104,6 +106,9 @@ impl Incidence {
                 ArcDir::Reset => {
                     accumulate(&mut inc.reset[t], arc.place, arc.weight);
                     accumulate(&mut inc.resets_of[p], arc.transition, arc.weight);
+                }
+                ArcDir::Broadcast { to } => {
+                    inc.broadcast[t].push((arc.place, to));
                 }
             }
         }
@@ -141,6 +146,12 @@ impl Incidence {
 
     pub fn reset(&self, transition: TransitionId) -> &[(PlaceId, usize)] {
         self.reset
+            .get(transition.index())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn broadcasts(&self, transition: TransitionId) -> &[(PlaceId, PlaceId)] {
+        self.broadcast
             .get(transition.index())
             .map_or(&[], Vec::as_slice)
     }

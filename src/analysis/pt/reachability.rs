@@ -169,7 +169,11 @@ impl StateEdge {
         let mut arcs = Vec::new();
         for arc in net.arcs_for(transition_id) {
             match arc.direction {
-                ArcDir::Input | ArcDir::Output | ArcDir::Inhibitor | ArcDir::Reset => {
+                ArcDir::Input
+                | ArcDir::Output
+                | ArcDir::Inhibitor
+                | ArcDir::Reset
+                | ArcDir::Broadcast { .. } => {
                     arcs.push(ArcSnapshot {
                         place: arc.place,
                         name: net

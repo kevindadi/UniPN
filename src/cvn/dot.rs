@@ -55,6 +55,12 @@ pub fn to_dot(net: &CvnNet) -> String {
                 arc.place.index(),
                 arc.transition.index()
             )),
+            ArcDir::Broadcast { to } => out.push_str(&format!(
+                "  p{} -> t{} -> p{} [style=dashed];\n",
+                arc.place.index(),
+                arc.transition.index(),
+                to.index()
+            )),
             _ => {}
         }
     }

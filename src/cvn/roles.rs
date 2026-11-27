@@ -80,6 +80,8 @@ impl TransitionRole for CvnTransition {
             self.kind,
             TransitionKind::CondvarWakeByNotify
                 | TransitionKind::CondvarWakeByNotifyAll
+                | TransitionKind::CondvarNotify
+                | TransitionKind::CondvarNotifyAll
                 | TransitionKind::Recv
                 | TransitionKind::Join
         )

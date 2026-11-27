@@ -127,6 +127,7 @@ impl Semantics for CvnNet {
         let mut next = state.clone();
         self.consume_inputs(&mut next.marking, transition);
         self.produce_outputs_bounded(&mut next.marking, transition)?;
+        self.apply_broadcasts_bounded(&mut next.marking, transition)?;
         self.apply_updates(&mut next, state, transition);
         self.drop_scoped_vars(&mut next, transition);
         self.apply_resets(&mut next.marking, transition);

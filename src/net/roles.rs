@@ -92,9 +92,12 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
     /// outgoing arc reads as an ending rather than as a modeling bug, which is
     /// the price of the fallback.
     pub fn is_sink(&self, place: PlaceId) -> bool {
-        !self
-            .arcs_at(place)
-            .any(|arc| matches!(arc.direction, ArcDir::Input | ArcDir::Reset))
+        !self.arcs_at(place).any(|arc| {
+            matches!(
+                arc.direction,
+                ArcDir::Input | ArcDir::Reset | ArcDir::Broadcast { .. }
+            )
+        })
     }
 }
 
@@ -163,7 +166,10 @@ impl<PK: PlaceRole, TK: TransitionRole, AK> Net<PK, TK, AK> {
         }
         let mut has_exit = false;
         for arc in self.arcs_at(place) {
-            if !matches!(arc.direction, ArcDir::Input | ArcDir::Reset) {
+            if !matches!(
+                arc.direction,
+                ArcDir::Input | ArcDir::Reset | ArcDir::Broadcast { .. }
+            ) {
                 continue;
             }
             has_exit = true;

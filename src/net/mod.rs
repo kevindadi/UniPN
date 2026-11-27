@@ -84,7 +84,9 @@ impl<K> Transition<K> {
 }
 
 /// Arc direction. `Read` does not consume, `Inhibitor` blocks when the place
-/// holds enough tokens, `Reset` empties the place on firing.
+/// holds enough tokens, `Reset` empties the place on firing, and
+/// `Broadcast { to }` atomically moves all tokens (`0..=N`) from `arc.place`
+/// into `to` (`0` tokens is a legal no-op).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArcDir {
     Input,
@@ -92,6 +94,7 @@ pub enum ArcDir {
     Read,
     Inhibitor,
     Reset,
+    Broadcast { to: PlaceId },
 }
 
 /// An arc: fixed endpoints + direction + weight, plus a domain-specific `kind`
@@ -290,6 +293,16 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
         AK: Default,
     {
         self.add_arc(place, transition, ArcDir::Output, 1, kind);
+    }
+
+    pub fn add_broadcast_arc(
+        &mut self,
+        from: PlaceId,
+        transition: TransitionId,
+        to: PlaceId,
+        kind: AK,
+    ) {
+        self.add_arc(from, transition, ArcDir::Broadcast { to }, 1, kind);
     }
 
     /// Every arc, in insertion order. An arc's position in this slice is the

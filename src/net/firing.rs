@@ -73,7 +73,7 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
         self.arcs_for(transition).all(|arc| match arc.direction {
             ArcDir::Read => marking.tokens(arc.place) >= arc.weight,
             ArcDir::Inhibitor => marking.tokens(arc.place) < arc.weight,
-            ArcDir::Input | ArcDir::Output | ArcDir::Reset => true,
+            ArcDir::Input | ArcDir::Output | ArcDir::Reset | ArcDir::Broadcast { .. } => true,
         })
     }
 
@@ -98,6 +98,66 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
 }
 
 impl<PK: PlaceCapacity, TK, AK> Net<PK, TK, AK> {
+    /// Atomically move all tokens currently in each broadcast arc's source place
+    /// into its destination `to` (`0` tokens = no-op), clamping to capacity.
+    pub fn apply_broadcasts_clamped(
+        &self,
+        marking: &mut Marking,
+        transition: TransitionId,
+    ) -> Vec<PlaceId> {
+        let mut moves: Vec<(PlaceId, PlaceId, usize)> = Vec::new();
+        for arc in self.arcs_for(transition) {
+            if let ArcDir::Broadcast { to } = arc.direction {
+                let count = marking.tokens(arc.place);
+                if count > 0 {
+                    marking.set(arc.place, 0);
+                    moves.push((arc.place, to, count));
+                }
+            }
+        }
+        let mut clamped = Vec::new();
+        for (_, to, count) in moves {
+            let produced = marking.tokens(to).saturating_add(count);
+            match self.capacity_of(to) {
+                Some(cap) if produced > cap => {
+                    clamped.push(to);
+                    marking.set(to, cap);
+                }
+                _ => {
+                    marking.set(to, produced);
+                }
+            }
+        }
+        clamped
+    }
+
+    /// Atomically move all tokens currently in each broadcast arc's source place
+    /// into its destination `to` (`0` tokens = no-op), rejecting if `to` would
+    /// exceed its capacity.
+    pub fn apply_broadcasts_bounded(
+        &self,
+        marking: &mut Marking,
+        transition: TransitionId,
+    ) -> Option<()> {
+        let mut moves: Vec<(PlaceId, usize)> = Vec::new();
+        for arc in self.arcs_for(transition) {
+            if let ArcDir::Broadcast { to } = arc.direction {
+                let count = marking.tokens(arc.place);
+                if count > 0 {
+                    marking.set(arc.place, 0);
+                    moves.push((to, count));
+                }
+            }
+        }
+        for (to, count) in moves {
+            let produced = marking.tokens(to).checked_add(count)?;
+            if self.capacity_of(to).is_some_and(|cap| produced > cap) {
+                return None;
+            }
+            marking.set(to, produced);
+        }
+        Some(())
+    }
     /// The capacity of `place`; `None` = unbounded or unknown place.
     pub fn capacity_of(&self, place: PlaceId) -> Option<usize> {
         self.place(place).and_then(|p| p.kind.capacity())

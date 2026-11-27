@@ -26,6 +26,7 @@ impl Semantics for PtNet {
         let mut next = state.clone();
         self.consume_inputs(&mut next, transition);
         self.produce_outputs_clamped(&mut next, transition);
+        self.apply_broadcasts_clamped(&mut next, transition);
         self.apply_resets(&mut next, transition);
         Some(next)
     }
