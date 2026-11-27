@@ -28,6 +28,7 @@ pub mod cvn;
 mod hash;
 pub mod invariants;
 pub mod labels;
+pub mod obligations;
 pub mod pt;
 pub mod refinement;
 pub mod temporal;
@@ -36,6 +37,10 @@ pub mod timed;
 #[cfg(feature = "timed")]
 pub mod tpn;
 
+pub use obligations::{
+    BugKind, HlnObligationView, ObligationReport, ObligationStateView, ObligationViolation,
+    check_hln_obligations, check_obligations_graph,
+};
 pub use refinement::{
     DivergenceWitness, StutteringResult, StutteringWitness, check_net_refinement,
     check_stuttering_refinement,
@@ -189,6 +194,24 @@ pub struct ReachabilityGraph<S> {
 }
 
 impl<S> ReachabilityGraph<S> {
+    pub fn from_parts(
+        states: Vec<S>,
+        edges: Vec<(usize, usize, TransitionId)>,
+        initial: usize,
+        blocked: Vec<usize>,
+        truncated: bool,
+        preds: Vec<Option<(usize, TransitionId)>>,
+    ) -> Self {
+        Self {
+            states,
+            edges,
+            initial,
+            blocked,
+            truncated,
+            preds,
+        }
+    }
+
     pub fn state_count(&self) -> usize {
         self.states.len()
     }
