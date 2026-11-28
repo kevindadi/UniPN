@@ -36,6 +36,7 @@ pub enum BugKind {
     ResourceLeak,
     DoubleLock,
     DataRace,
+    WeakOrderingHazard,
 }
 
 impl BugKind {
@@ -59,6 +60,7 @@ impl BugKind {
             BugKind::ResourceLeak,
             BugKind::DoubleLock,
             BugKind::DataRace,
+            BugKind::WeakOrderingHazard,
         ]
     }
 
@@ -72,6 +74,7 @@ impl BugKind {
             BugKind::ResourceLeak => "resource or lock leak on termination",
             BugKind::DoubleLock => "non-reentrant double lock",
             BugKind::DataRace => "concurrent unsynchronized shared-variable access",
+            BugKind::WeakOrderingHazard => "insufficient atomic memory ordering for synchronization",
         }
     }
 }
@@ -108,6 +111,9 @@ pub trait ObligationStateView {
     }
     fn double_lock_detail(&self, state_idx: usize) -> Option<(u32, String)>;
     fn data_race_detail(&self, state_idx: usize) -> Option<String>;
+    fn weak_ordering_hazard_detail(&self, _state_idx: usize) -> Option<String> {
+        None
+    }
 }
 
 /// Result of checking a requested suite of concurrency bug obligations.
@@ -131,6 +137,7 @@ enum ObsPred {
     AllRestored,
     HasDoubleLock,
     HasDataRace,
+    HasWeakOrderingHazard,
     ThreadTookStep(u32),
 }
 
@@ -147,6 +154,7 @@ impl ObsPred {
             Self::AllRestored => "all_locks_restored".into(),
             Self::HasDoubleLock => "double_lock".into(),
             Self::HasDataRace => "concurrent_data_race".into(),
+            Self::HasWeakOrderingHazard => "weak_ordering_hazard".into(),
             Self::ThreadTookStep(t) => format!("stepped(t{t})"),
         }
     }
@@ -180,6 +188,7 @@ pub fn check_obligations_graph<V: ObligationStateView>(
             ObsPred::AllRestored => view.all_locks_restored(s),
             ObsPred::HasDoubleLock => view.double_lock_detail(s).is_some(),
             ObsPred::HasDataRace => view.data_race_detail(s).is_some(),
+            ObsPred::HasWeakOrderingHazard => view.weak_ordering_hazard_detail(s).is_some(),
             ObsPred::ThreadTookStep(_) => true,
         }
     };
@@ -477,6 +486,35 @@ pub fn check_obligations_graph<V: ObligationStateView>(
                     });
                 }
             }
+            BugKind::WeakOrderingHazard => {
+                let f = CtlFormula::Ag {
+                    arg: Box::new(CtlFormula::Not {
+                        arg: Box::new(CtlFormula::Atom {
+                            atom: ObsPred::HasWeakOrderingHazard,
+                        }),
+                    }),
+                };
+                let res = check_ctl_graph(num_states, initial, edges, &f, eval_atom, ObsPred::desc);
+                if !res.satisfied {
+                    let bad_idx = res
+                        .trace
+                        .as_ref()
+                        .and_then(|t| t.prefix_states.last().copied());
+                    let detail = bad_idx.and_then(|s| view.weak_ordering_hazard_detail(s));
+                    violations.push(ObligationViolation {
+                        kind,
+                        formula: "AG(!weak_ordering_hazard)".into(),
+                        message: match &detail {
+                            Some(d) => format!("weak ordering hazard: {d}"),
+                            None => "insufficient atomic memory ordering for cross-thread synchronization".into(),
+                        },
+                        thread: None,
+                        place: None,
+                        resource: detail,
+                        trace: res.trace,
+                    });
+                }
+            }
         }
     }
 
@@ -767,4 +805,48 @@ pub fn check_hln_obligations(
         checks,
         &view,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockWeakOrderView {
+        hazard_at: Option<usize>,
+    }
+
+    impl ObligationStateView for MockWeakOrderView {
+        fn is_deadlock_state(&self, _state_idx: usize) -> bool { false }
+        fn all_threads_finished(&self, state_idx: usize) -> bool { state_idx == 1 }
+        fn all_locks_restored(&self, _state_idx: usize) -> bool { true }
+        fn thread_ids(&self, _state_idx: usize) -> Vec<u32> { vec![0, 1] }
+        fn thread_active(&self, state_idx: usize, _tid: u32) -> bool { state_idx == 0 }
+        fn condvar_wait_sites(&self, _state_idx: usize) -> Vec<(u32, PlaceId)> { vec![] }
+        fn at_condvar_wait(&self, _state_idx: usize, _tid: u32, _place: PlaceId) -> bool { false }
+        fn contend_sites(&self, _state_idx: usize) -> Vec<(u32, PlaceId)> { vec![] }
+        fn at_contend(&self, _state_idx: usize, _tid: u32, _place: PlaceId) -> bool { false }
+        fn double_lock_detail(&self, _state_idx: usize) -> Option<(u32, String)> { None }
+        fn data_race_detail(&self, _state_idx: usize) -> Option<String> { None }
+        fn weak_ordering_hazard_detail(&self, state_idx: usize) -> Option<String> {
+            (self.hazard_at == Some(state_idx))
+                .then(|| "atomic flag 'ready' written/read with Relaxed ordering across threads".to_string())
+        }
+    }
+
+    #[test]
+    fn weak_ordering_hazard_obligation_reports_violation() {
+        let view = MockWeakOrderView { hazard_at: Some(1) };
+        let report = check_obligations_graph(
+            2,
+            0,
+            &[(0, 1, 0)],
+            false,
+            &[BugKind::WeakOrderingHazard],
+            &view,
+        );
+        assert!(!report.ok);
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].kind, BugKind::WeakOrderingHazard);
+        assert!(report.violations[0].message.contains("Relaxed"));
+    }
 }

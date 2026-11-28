@@ -29,6 +29,7 @@ mod hash;
 pub mod invariants;
 pub mod labels;
 pub mod obligations;
+pub mod por;
 pub mod pt;
 pub mod refinement;
 pub mod temporal;
@@ -41,6 +42,7 @@ pub use obligations::{
     BugKind, HlnObligationView, ObligationReport, ObligationStateView, ObligationViolation,
     check_hln_obligations, check_obligations_graph,
 };
+pub use por::{AmpleSelection, PorActionSig, PorGraph, PorSystem, explore_por, select_ample_indices};
 pub use refinement::{
     DivergenceWitness, StutteringResult, StutteringWitness, check_net_refinement,
     check_stuttering_refinement,
