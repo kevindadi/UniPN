@@ -1,5 +1,6 @@
 //! Structural and parameter validation for [`UniversalModel`].
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub enum ValidationError {
         arc_index: usize,
         target: PlaceId,
         num_places: usize,
+    },
+    /// Multiple broadcast arcs on the same transition share one source place.
+    DuplicateBroadcastSource {
+        arc_index: usize,
+        transition: TransitionId,
+        source: PlaceId,
     },
     /// A non-reset, non-broadcast arc has weight `0`.
     ZeroArcWeight { arc_index: usize },
@@ -103,6 +110,16 @@ impl fmt::Display for ValidationError {
                 f,
                 "broadcast arc {arc_index} targets unknown place {} (num_places={num_places})",
                 target.index()
+            ),
+            Self::DuplicateBroadcastSource {
+                arc_index,
+                transition,
+                source,
+            } => write!(
+                f,
+                "broadcast arc {arc_index} duplicates source place {} on transition {}",
+                source.index(),
+                transition.index()
             ),
             Self::ZeroArcWeight { arc_index } => {
                 write!(f, "arc {arc_index} has invalid weight 0")
@@ -203,6 +220,7 @@ impl UniversalModel {
             });
         }
 
+        let mut bcast_sources: BTreeSet<(TransitionId, PlaceId)> = BTreeSet::new();
         for (arc_index, arc) in self.net.arcs().iter().enumerate() {
             if arc.place.index() >= num_places {
                 errors.push(ValidationError::UnknownArcPlace {
@@ -225,6 +243,13 @@ impl UniversalModel {
                             arc_index,
                             target: to,
                             num_places,
+                        });
+                    }
+                    if !bcast_sources.insert((arc.transition, arc.place)) {
+                        errors.push(ValidationError::DuplicateBroadcastSource {
+                            arc_index,
+                            transition: arc.transition,
+                            source: arc.place,
                         });
                     }
                 }

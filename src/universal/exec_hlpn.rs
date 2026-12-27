@@ -436,8 +436,8 @@ impl<'a> HigherOrderNetView<'a> {
         }
     }
 
-    /// Consume only `mode`'s `ArcDir::Input` tokens from `state`, leaving
-    /// unconsumed places and `state.vars` intact for intermediate newly-enabled checks.
+    /// Execute Phase 1 pre-removals only (`Input`, drain `Broadcast` sources,
+    /// `Reset`) leaving `state.vars` intact for intermediate newly-enabled checks.
     #[cfg(feature = "timed")]
     pub(crate) fn consume_only(
         &self,
@@ -491,6 +491,19 @@ impl<'a> HigherOrderNetView<'a> {
                 }
             } else if !next_marking.0[p_idx].remove(&DataVal::Unit, arc.weight) {
                 return None;
+            }
+        }
+        for arc in self.model.net.arcs_for(transition) {
+            if matches!(arc.direction, ArcDir::Broadcast { .. }) {
+                let from_idx = arc.place.index();
+                if from_idx < next_marking.len() {
+                    next_marking.0[from_idx].clear();
+                }
+            }
+        }
+        for arc in self.model.net.arcs_of(transition, ArcDir::Reset) {
+            if let Some(bag) = next_marking.get_mut(arc.place) {
+                bag.clear();
             }
         }
         Some(HigherOrderState {
@@ -657,7 +670,27 @@ impl TransitionSystem for HigherOrderNetView<'_> {
             }
         }
 
-        // 2. Produce outputs.
+        // Phase 1b: Capture and zero broadcast sources, then apply resets before outputs.
+        let mut moves: Vec<(PlaceId, TokenBag<DataVal>)> = Vec::new();
+        for arc in self.model.net.arcs_for(transition) {
+            if let ArcDir::Broadcast { to } = arc.direction {
+                let from_idx = arc.place.index();
+                if from_idx >= next_marking.len() || to.index() >= next_marking.len() {
+                    return None;
+                }
+                if !next_marking.0[from_idx].is_empty() {
+                    let moved = std::mem::take(&mut next_marking.0[from_idx]);
+                    moves.push((to, moved));
+                }
+            }
+        }
+        for arc in self.model.net.arcs_of(transition, ArcDir::Reset) {
+            if let Some(bag) = next_marking.get_mut(arc.place) {
+                bag.clear();
+            }
+        }
+
+        // Phase 2: Produce outputs, then deliver captured broadcasts.
         for arc in self.model.net.arcs_of(transition, ArcDir::Output) {
             let p_idx = arc.place.index();
             if p_idx >= next_marking.len() {
@@ -691,34 +724,12 @@ impl TransitionSystem for HigherOrderNetView<'_> {
                 return None;
             }
         }
-
-        // 3. Execute broadcasts moving full bags intact.
-        let mut moves: Vec<(PlaceId, TokenBag<DataVal>)> = Vec::new();
-        for arc in self.model.net.arcs_for(transition) {
-            if let ArcDir::Broadcast { to } = arc.direction {
-                let from_idx = arc.place.index();
-                if from_idx >= next_marking.len() || to.index() >= next_marking.len() {
-                    return None;
-                }
-                if !next_marking.0[from_idx].is_empty() {
-                    let moved = std::mem::take(&mut next_marking.0[from_idx]);
-                    moves.push((to, moved));
-                }
-            }
-        }
         for (to, moved) in moves {
             let to_idx = to.index();
             for (val, cnt) in moved.entries() {
                 if !self.insert_with_capacity(&mut next_marking.0[to_idx], to, val.clone(), *cnt) {
                     return None;
                 }
-            }
-        }
-
-        // 4. Execute resets.
-        for arc in self.model.net.arcs_of(transition, ArcDir::Reset) {
-            if let Some(bag) = next_marking.get_mut(arc.place) {
-                bag.clear();
             }
         }
 

@@ -582,5 +582,133 @@ mod timed_props {
                 prop_assert_eq!(ho_dead, scg_dead);
             }
         }
+
+        #[test]
+        fn timed_scg_matches_integer_time_oracle_closed_intervals(
+            np in 2usize..=4,
+            nt in 2usize..=4,
+            init_toks in prop::collection::vec(0usize..=2, 4),
+            intervals in prop::collection::vec((0u64..=3, 0u64..=2), 4),
+            edges in prop::collection::vec((0usize..4, 0usize..4, 0u8..4), 1..=8),
+        ) {
+            use std::collections::{BTreeMap, VecDeque};
+            use unipn::analysis::NetLike;
+
+            // Build a closed-interval single-server unbounded TPN (Popova-Zeugmann domain).
+            let mut b = unipn::UniversalBuilder::new();
+            let mut places = Vec::with_capacity(np);
+            for &tok in init_toks.iter().take(np) {
+                places.push(b.add_labeled_place(
+                    format!("p{}", places.len()),
+                    format!("P{}", places.len()),
+                    tok,
+                ));
+            }
+            let mut bounds: Vec<(u64, u64)> = Vec::with_capacity(nt);
+            let mut trs = Vec::with_capacity(nt);
+            for (i, &(lo, span)) in intervals.iter().take(nt).enumerate() {
+                bounds.push((lo, lo + span));
+                trs.push(b.add_timed_transition(
+                    format!("t{i}"),
+                    format!("T{i}"),
+                    unipn::TimingSpec::interval(unipn::Interval::closed(lo, lo + span)),
+                ));
+            }
+            for (p_idx, t_idx, kind) in edges {
+                let p = places[p_idx % np];
+                let t = trs[t_idx % nt];
+                match kind {
+                    0 => b.add_input(p, t, 1),
+                    1 => b.add_output(t, p, 1),
+                    2 => b.add_read(p, t, 1),
+                    _ => b.add_inhibitor(p, t, 1),
+                }
+            }
+            let model = b.build_model();
+            let init = model.initial_count_marking().unwrap();
+
+            for newly_enabled in [NewlyEnabled::Atomic, NewlyEnabled::Intermediate] {
+                // Independent discrete integer-time clock-age BFS oracle.
+                let init_clocks: BTreeMap<usize, u64> = (0..nt)
+                    .filter(|&t| model.net.structurally_enabled(&init, unipn::TransitionId(t)))
+                    .map(|t| (t, 0))
+                    .collect();
+                let mut seen: BTreeSet<(Marking, BTreeMap<usize, u64>)> = BTreeSet::new();
+                let mut queue = VecDeque::new();
+                let mut oracle_markings = BTreeSet::new();
+                let mut oracle_truncated = false;
+                seen.insert((init.clone(), init_clocks.clone()));
+                queue.push_back((init.clone(), init_clocks));
+                oracle_markings.insert(init.clone());
+
+                while let Some((m, clocks)) = queue.pop_front() {
+                    if seen.len() >= 128 {
+                        oracle_truncated = true;
+                        break;
+                    }
+                    // Discrete transition firing when age >= lower bound.
+                    for (&t_idx, &age) in &clocks {
+                        if age >= bounds[t_idx].0 {
+                            let t_id = unipn::TransitionId(t_idx);
+                            let Some(next_m) = NetLike::fire(&model.net, &m, t_id) else {
+                                continue;
+                            };
+                            let mut mem = m.clone();
+                            if newly_enabled == NewlyEnabled::Intermediate {
+                                model.net.consume_inputs(&mut mem, t_id);
+                                model.net.apply_resets(&mut mem, t_id);
+                            }
+                            let mut next_clocks = BTreeMap::new();
+                            for u in 0..nt {
+                                let u_id = unipn::TransitionId(u);
+                                if model.net.structurally_enabled(&next_m, u_id) {
+                                    let persisted = u != t_idx
+                                        && model.net.structurally_enabled(&mem, u_id)
+                                        && clocks.contains_key(&u);
+                                    let next_age = if persisted { clocks[&u] } else { 0 };
+                                    next_clocks.insert(u, next_age);
+                                }
+                            }
+                            oracle_markings.insert(next_m.clone());
+                            let state = (next_m, next_clocks);
+                            if seen.insert(state.clone()) {
+                                queue.push_back(state);
+                            }
+                        }
+                    }
+                    // Unit time step allowed iff no enabled clock is already at its upper bound.
+                    let can_tick = clocks.iter().all(|(&t_idx, &age)| age < bounds[t_idx].1);
+                    if can_tick && !clocks.is_empty() {
+                        let ticked: BTreeMap<usize, u64> =
+                            clocks.iter().map(|(&t, &a)| (t, a + 1)).collect();
+                        let state = (m, ticked);
+                        if seen.insert(state.clone()) {
+                            queue.push_back(state);
+                        }
+                    }
+                }
+                if oracle_truncated {
+                    continue;
+                }
+
+                let cfg = AnalysisConfig {
+                    max_states: 256,
+                    ..AnalysisConfig::default()
+                };
+                let sem = TpnSemantics {
+                    newly_enabled,
+                    servers: Servers::Single,
+                };
+                let Ok(scg) = state_class_graph(&model.net, init.clone(), sem, &cfg) else {
+                    continue;
+                };
+                if scg.truncated {
+                    continue;
+                }
+                let scg_markings: BTreeSet<Marking> =
+                    scg.states.iter().map(|c| c.marking.clone()).collect();
+                prop_assert_eq!(scg_markings, oracle_markings);
+            }
+        }
     }
 }

@@ -10,6 +10,11 @@
 //! choice is expressed by picking [`Net::produce_outputs_clamped`] or
 //! [`Net::produce_outputs_bounded`], and by the frontend's own
 //! [`Semantics`](crate::analysis::Semantics) impl.
+//!
+//! Callers executing extended arcs follow the canonical two-phase atomic firing
+//! order: Phase 1 removes `Input` tokens, captures and clears `Broadcast`
+//! sources, and applies `Reset`; Phase 2 produces `Output` tokens and delivers
+//! captured `Broadcast` moves.
 
 use crate::net::{ArcDir, Marking, Net, PlaceId, TransitionId};
 

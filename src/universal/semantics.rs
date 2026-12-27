@@ -155,7 +155,24 @@ impl UniversalNet {
             return true;
         }
 
+        // Phase 1 (pre-removals): Input -> capture/zero Broadcast sources -> Reset.
         let mut scratch: Vec<(PlaceId, usize)> = Vec::new();
+        let mut moves: Vec<(PlaceId, usize)> = Vec::new();
+        for arc in self.arcs_for(transition) {
+            if let ArcDir::Broadcast { to } = arc.direction {
+                let count = slot_value(&mut scratch, marking, self, transition, arc.place);
+                set_slot(&mut scratch, marking, arc.place, 0);
+                if count > 0 {
+                    moves.push((to, count));
+                }
+            }
+        }
+        for arc in self.arcs_of(transition, ArcDir::Reset) {
+            let _ = slot_value(&mut scratch, marking, self, transition, arc.place);
+            set_slot(&mut scratch, marking, arc.place, 0);
+        }
+
+        // Phase 2 (post-productions): Output -> Broadcast delivery.
         for arc in self.arcs_of(transition, ArcDir::Output) {
             let (capacity, policy) = self.place(arc.place).map_or(
                 (None, CapacityPolicy::Reject),
@@ -166,17 +183,6 @@ impl UniversalNet {
                 return false;
             };
             set_slot(&mut scratch, marking, arc.place, updated);
-        }
-
-        let mut moves: Vec<(PlaceId, usize)> = Vec::new();
-        for arc in self.arcs_for(transition) {
-            if let ArcDir::Broadcast { to } = arc.direction {
-                let count = slot_value(&mut scratch, marking, self, transition, arc.place);
-                if count > 0 {
-                    set_slot(&mut scratch, marking, arc.place, 0);
-                    moves.push((to, count));
-                }
-            }
         }
         for (to, count) in moves {
             let (capacity, policy) = self.place(to).map_or(
@@ -203,16 +209,8 @@ impl Semantics for UniversalNet {
 
     fn fire_enabled(&self, state: &Self::State, transition: TransitionId) -> Option<Self::State> {
         let mut next = state.clone();
+        // Phase 1 (pre-removals): Input -> capture/zero Broadcast sources -> Reset.
         self.consume_inputs(&mut next, transition);
-
-        for arc in self.arcs_of(transition, ArcDir::Output) {
-            let (capacity, policy) = self.place(arc.place).map_or(
-                (None, CapacityPolicy::Reject),
-                |p| (p.kind.capacity, p.kind.capacity_policy),
-            );
-            let updated = add_with_policy(next.tokens(arc.place), arc.weight, capacity, policy)?;
-            next.set(arc.place, updated);
-        }
 
         let mut moves: Vec<(PlaceId, usize)> = Vec::new();
         for arc in self.arcs_for(transition) {
@@ -224,6 +222,17 @@ impl Semantics for UniversalNet {
                 }
             }
         }
+        self.apply_resets(&mut next, transition);
+
+        // Phase 2 (post-productions): Output -> Broadcast delivery.
+        for arc in self.arcs_of(transition, ArcDir::Output) {
+            let (capacity, policy) = self.place(arc.place).map_or(
+                (None, CapacityPolicy::Reject),
+                |p| (p.kind.capacity, p.kind.capacity_policy),
+            );
+            let updated = add_with_policy(next.tokens(arc.place), arc.weight, capacity, policy)?;
+            next.set(arc.place, updated);
+        }
         for (to, count) in moves {
             let (capacity, policy) = self.place(to).map_or(
                 (None, CapacityPolicy::Reject),
@@ -233,7 +242,6 @@ impl Semantics for UniversalNet {
             next.set(to, updated);
         }
 
-        self.apply_resets(&mut next, transition);
         Some(next)
     }
 }

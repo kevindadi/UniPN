@@ -219,14 +219,20 @@ fn arb_arc_list(
         0..=(n_places + n_transitions + 3),
     )
     .prop_map(|items| {
+        let mut seen_bcast = std::collections::BTreeSet::new();
         items
             .into_iter()
-            .map(|(place_idx, tr_idx, dir_tag, bcast_to, weight)| RawArc {
-                place_idx,
-                tr_idx,
-                dir_tag,
-                bcast_to,
-                weight,
+            .filter_map(|(place_idx, tr_idx, dir_tag, bcast_to, weight)| {
+                if dir_tag >= 5 && !seen_bcast.insert((tr_idx, place_idx)) {
+                    return None;
+                }
+                Some(RawArc {
+                    place_idx,
+                    tr_idx,
+                    dir_tag,
+                    bcast_to,
+                    weight,
+                })
             })
             .collect()
     })

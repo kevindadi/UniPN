@@ -76,6 +76,81 @@ fn plain_pt_from_conversion_matches_structural_semantics() {
 }
 
 #[test]
+fn reset_and_broadcast_run_in_phase1_and_duplicate_broadcast_source_is_rejected() {
+    use unipn::{HigherOrderConfig, ValidationError};
+
+    // 1. Reset(p) + Output(p, 1) on cap=1 Reject succeeds with M'(p) = 1.
+    let mut rb = UniversalBuilder::new();
+    let p = rb.add_bounded_place("p", "P", 1, 1, CapacityPolicy::Reject);
+    let t = rb.add_labeled_transition("reinit", "reinit");
+    rb.add_reset(p, t);
+    rb.add_output(t, p, 1);
+    let r_model = rb.build_model();
+    assert_eq!(r_model.validate(), Ok(()));
+    let r_graph = r_model.explore_lpn(&AnalysisConfig::default());
+    assert_eq!(r_graph.states.len(), 1);
+    assert_eq!(r_graph.edge_count(), 1);
+    assert_eq!(r_graph.states[0].tokens(p), 1);
+
+    let r_ho = r_model
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert_eq!(r_ho.state_count(), 1);
+    assert_eq!(r_ho.edge_count(), 1);
+
+    // 2. Output(src, 1) + Broadcast(src -> dst) must not sweep the newly produced output.
+    let mut bb = UniversalBuilder::new();
+    let src = bb.add_labeled_place("src", "Src", 2);
+    let dst = bb.add_labeled_place("dst", "Dst", 0);
+    let tb = bb.add_labeled_transition("swap", "swap");
+    bb.add_output(tb, src, 1);
+    bb.add_broadcast(src, tb, dst);
+    let b_model = bb.build_model();
+    let b_graph = b_model.explore_lpn(&AnalysisConfig {
+        max_states: 8,
+        ..AnalysisConfig::default()
+    });
+    assert!(
+        b_graph
+            .states
+            .iter()
+            .any(|m| m.tokens(src) == 1 && m.tokens(dst) == 2)
+    );
+    let b_ho = b_model
+        .explore_higher_order(
+            &AnalysisConfig {
+                max_states: 8,
+                ..AnalysisConfig::default()
+            },
+            HigherOrderConfig::default(),
+        )
+        .unwrap();
+    assert!(
+        b_ho.states
+            .iter()
+            .any(|s| s.marking[src].total_count() == 1 && s.marking[dst].total_count() == 2)
+    );
+
+    // 3. Duplicate (transition, source) Broadcast arcs must fail validate().
+    let mut db = UniversalBuilder::new();
+    let s = db.add_labeled_place("s", "S", 1);
+    let d1 = db.add_labeled_place("d1", "D1", 0);
+    let d2 = db.add_labeled_place("d2", "D2", 0);
+    let td = db.add_labeled_transition("td", "td");
+    db.add_broadcast(s, td, d1);
+    db.add_broadcast(s, td, d2);
+    let d_model = db.build_model();
+    assert!(matches!(
+        d_model.validate(),
+        Err(ValidationError::DuplicateBroadcastSource {
+            arc_index: 1,
+            transition,
+            source,
+        }) if transition == td && source == s
+    ));
+}
+
+#[test]
 fn universal_lpn_reject_capacity_and_priority_view() {
     let mut b = UniversalBuilder::new();
     let start = b.add_marked_place(

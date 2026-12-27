@@ -65,6 +65,7 @@ fuzz_target!(|data: &[u8]| {
             .with_timing(TimingSpec::interval(Interval::closed(0, (i as u64) + 1)));
         trs.push(b.add_transition(format!("t{i}"), kind));
     }
+    let mut seen_bcast = std::collections::BTreeSet::new();
     for arc in spec.arcs.iter().take(12) {
         let p = places[(arc.place as usize) % np];
         let t = trs[(arc.transition as usize) % nt];
@@ -74,9 +75,14 @@ fuzz_target!(|data: &[u8]| {
             2 => ArcDir::Read,
             3 => ArcDir::Inhibitor,
             4 => ArcDir::Reset,
-            _ => ArcDir::Broadcast {
-                to: places[(arc.bcast_to as usize) % np],
-            },
+            _ => {
+                if !seen_bcast.insert((t, p)) {
+                    continue;
+                }
+                ArcDir::Broadcast {
+                    to: places[(arc.bcast_to as usize) % np],
+                }
+            }
         };
         let weight = if matches!(dir, ArcDir::Reset | ArcDir::Broadcast { .. }) {
             1

@@ -38,8 +38,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, explore};
-use crate::net::{Marking, TransitionId};
+use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, Semantics, explore};
+use crate::net::{ArcDir, Marking, TransitionId};
 use crate::universal::UniversalNet;
 use crate::universal::interval::Interval;
 
@@ -169,7 +169,7 @@ impl<'a> StateClassSpace<'a> {
     /// unsatisfied one makes the degree 0 — and a transition with no input arc
     /// has degree 1 (there is no empty minimum to take).
     fn enabling_degree(&self, marking: &Marking, t: TransitionId) -> usize {
-        if !self.net.structurally_enabled(marking, t) {
+        if !self.net.can_fire(marking, t) {
             return 0;
         }
         let demand = self.net.input_demand(t);
@@ -190,7 +190,7 @@ impl<'a> StateClassSpace<'a> {
         for t in self.net.transition_ids() {
             let degree = match self.semantics.servers {
                 Servers::Single => {
-                    if self.net.structurally_enabled(marking, t) {
+                    if self.net.can_fire(marking, t) {
                         1
                     } else {
                         0
@@ -249,6 +249,12 @@ impl<'a> StateClassSpace<'a> {
             NewlyEnabled::Intermediate => {
                 let mut m = class.marking.clone();
                 self.net.consume_inputs(&mut m, t_f);
+                for arc in self.net.arcs_for(t_f) {
+                    if matches!(arc.direction, ArcDir::Broadcast { .. }) {
+                        m.set(arc.place, 0);
+                    }
+                }
+                self.net.apply_resets(&mut m, t_f);
                 m
             }
             NewlyEnabled::Atomic => class.marking.clone(),
@@ -257,9 +263,7 @@ impl<'a> StateClassSpace<'a> {
             // Single-server: `u` persists iff it is enabled in M' and in the
             // memory marking.
             Servers::Single => Some(
-                if self.net.structurally_enabled(marking_prime, u)
-                    && self.net.structurally_enabled(&memory, u)
-                {
+                if self.net.can_fire(marking_prime, u) && self.net.can_fire(&memory, u) {
                     1
                 } else {
                     0
@@ -269,9 +273,9 @@ impl<'a> StateClassSpace<'a> {
                 let deg_mem = self.enabling_degree(&memory, u);
                 let deg_new = self.enabling_degree(marking_prime, u);
                 Some(match self.semantics.newly_enabled {
-                    // Intermediate: the consumption step reduces the degree to
-                    // deg(u, M − Pre(t_f)); those instances persist.
-                    NewlyEnabled::Intermediate => deg_mem.min(deg_old),
+                    // Intermediate: bounded by both intermediate degree and successor degree
+                    // (Reset, Broadcast, or output-triggered Inhibitor can reduce deg_new further).
+                    NewlyEnabled::Intermediate => deg_mem.min(deg_old).min(deg_new),
                     // Atomic: one step; the persistent instances are those
                     // enabled in both M and M'.
                     NewlyEnabled::Atomic => deg_old.min(deg_new),
@@ -307,7 +311,7 @@ impl<'a> StateClassSpace<'a> {
                 .count();
             let deg_new = match self.semantics.servers {
                 Servers::Single => {
-                    if self.net.structurally_enabled(&marking, u) {
+                    if self.net.can_fire(&marking, u) {
                         1
                     } else {
                         0
@@ -317,19 +321,26 @@ impl<'a> StateClassSpace<'a> {
             };
             let survivors: Vec<InstanceKey> = if u == key.transition {
                 // The fired instance is removed (and reset if re-enabled);
-                // every other old instance survives.
-                class
+                // remaining old instances survive up to `deg_new` under `disabling`.
+                let old_other: Vec<InstanceKey> = class
                     .domain
                     .vars
                     .iter()
                     .filter(|k| k.transition == u && *k != &key)
                     .copied()
-                    .collect()
+                    .collect();
+                let keep = old_other.len().min(deg_new);
+                let start = match disabling {
+                    DisablingPolicy::OldestFirst => old_other.len() - keep,
+                    DisablingPolicy::NewestFirst => 0,
+                };
+                old_other[start..start + keep].to_vec()
             } else {
                 let count = self
                     .survivor_count(u, class, key.transition, &marking)
                     .unwrap_or(deg_old)
-                    .min(deg_old);
+                    .min(deg_old)
+                    .min(deg_new);
                 let old: Vec<InstanceKey> = class
                     .domain
                     .vars

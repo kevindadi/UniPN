@@ -6,8 +6,20 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Canonicalize float bits so `-0.0 == +0.0` and all `NaN` bit patterns collapse
+/// onto a single representative, keeping `PartialEq`, `Eq`, and `Hash` consistent.
+pub(crate) fn canonical_float_bits(f: f64) -> u64 {
+    if f.is_nan() {
+        f64::NAN.to_bits()
+    } else if f == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        f.to_bits()
+    }
+}
+
 /// A fully known scalar value used inside [`Val`], [`Expr`], and [`BoolExpr`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConcreteVal {
     Unit,
     Bool(bool),
@@ -15,6 +27,22 @@ pub enum ConcreteVal {
     Float(f64),
     Str(String),
     Enum(String),
+}
+
+impl PartialEq for ConcreteVal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unit, Self::Unit) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => {
+                canonical_float_bits(*a) == canonical_float_bits(*b)
+            }
+            (Self::Str(a), Self::Str(b)) => a == b,
+            (Self::Enum(a), Self::Enum(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl Eq for ConcreteVal {}
@@ -26,7 +54,7 @@ impl std::hash::Hash for ConcreteVal {
             Self::Unit => {}
             Self::Bool(b) => b.hash(state),
             Self::Int(i) => i.hash(state),
-            Self::Float(f) => f.to_bits().hash(state),
+            Self::Float(f) => canonical_float_bits(*f).hash(state),
             Self::Str(s) => s.hash(state),
             Self::Enum(s) => s.hash(state),
         }
@@ -116,7 +144,7 @@ impl DataVal {
     }
 
     pub fn float(f: f64) -> Self {
-        Self::Float(f.to_bits())
+        Self::Float(canonical_float_bits(f))
     }
 
     pub fn str(s: impl Into<String>) -> Self {
@@ -160,7 +188,7 @@ impl DataVal {
             Val::Concrete(ConcreteVal::Unit) => Self::Unit,
             Val::Concrete(ConcreteVal::Bool(b)) => Self::Bool(*b),
             Val::Concrete(ConcreteVal::Int(i)) => Self::Int(*i),
-            Val::Concrete(ConcreteVal::Float(f)) => Self::Float(f.to_bits()),
+            Val::Concrete(ConcreteVal::Float(f)) => Self::Float(canonical_float_bits(*f)),
             Val::Concrete(ConcreteVal::Str(s)) => Self::Str(s.clone()),
             Val::Concrete(ConcreteVal::Enum(s)) => Self::Enum(s.clone()),
             Val::Unknown => Self::Unknown,
@@ -455,7 +483,11 @@ fn eval_concrete_binop(op: &Op, lhs: &ConcreteVal, rhs: &ConcreteVal) -> Val {
                 Op::Div => a / b,
                 Op::Mod => a % b,
             };
-            Val::float(result)
+            if !result.is_finite() {
+                Val::Unknown
+            } else {
+                Val::float(if result == 0.0 { 0.0 } else { result })
+            }
         }
         _ => Val::Unknown,
     }
@@ -520,55 +552,55 @@ pub fn eval_guard(guard: &BoolExpr, vars: &BTreeMap<String, Val>) -> GuardResult
 
 fn eval_cmp(op: &CmpOp, lhs: &Val, rhs: &Val) -> GuardResult {
     match (lhs, rhs) {
-        (Val::Concrete(l), Val::Concrete(r)) => {
-            if eval_concrete_cmp(op, l, r) {
-                GuardResult::True
-            } else {
-                GuardResult::False
-            }
-        }
+        (Val::Concrete(l), Val::Concrete(r)) => eval_concrete_cmp(op, l, r),
         _ => GuardResult::Unknown,
     }
 }
 
-fn eval_concrete_cmp(op: &CmpOp, lhs: &ConcreteVal, rhs: &ConcreteVal) -> bool {
+fn eval_concrete_cmp(op: &CmpOp, lhs: &ConcreteVal, rhs: &ConcreteVal) -> GuardResult {
+    let from_bool = |b: bool| if b { GuardResult::True } else { GuardResult::False };
     match (lhs, rhs) {
-        (ConcreteVal::Int(a), ConcreteVal::Int(b)) => match op {
+        (ConcreteVal::Int(a), ConcreteVal::Int(b)) => from_bool(match op {
             CmpOp::Eq => a == b,
             CmpOp::Ne => a != b,
             CmpOp::Lt => a < b,
             CmpOp::Le => a <= b,
             CmpOp::Gt => a > b,
             CmpOp::Ge => a >= b,
-        },
-        (ConcreteVal::Float(a), ConcreteVal::Float(b)) => match op {
-            CmpOp::Eq => a == b,
-            CmpOp::Ne => a != b,
-            CmpOp::Lt => a < b,
-            CmpOp::Le => a <= b,
-            CmpOp::Gt => a > b,
-            CmpOp::Ge => a >= b,
-        },
+        }),
+        (ConcreteVal::Float(a), ConcreteVal::Float(b)) => {
+            if !a.is_finite() || !b.is_finite() {
+                return GuardResult::Unknown;
+            }
+            from_bool(match op {
+                CmpOp::Eq => a == b,
+                CmpOp::Ne => a != b,
+                CmpOp::Lt => a < b,
+                CmpOp::Le => a <= b,
+                CmpOp::Gt => a > b,
+                CmpOp::Ge => a >= b,
+            })
+        }
         (ConcreteVal::Unit, ConcreteVal::Unit) => match op {
-            CmpOp::Eq => true,
-            CmpOp::Ne => false,
-            _ => false,
+            CmpOp::Eq => GuardResult::True,
+            CmpOp::Ne => GuardResult::False,
+            _ => GuardResult::Unknown,
         },
         (ConcreteVal::Bool(a), ConcreteVal::Bool(b)) => match op {
-            CmpOp::Eq => a == b,
-            CmpOp::Ne => a != b,
-            _ => false,
+            CmpOp::Eq => from_bool(a == b),
+            CmpOp::Ne => from_bool(a != b),
+            _ => GuardResult::Unknown,
         },
         (ConcreteVal::Str(a), ConcreteVal::Str(b)) => match op {
-            CmpOp::Eq => a == b,
-            CmpOp::Ne => a != b,
-            _ => false,
+            CmpOp::Eq => from_bool(a == b),
+            CmpOp::Ne => from_bool(a != b),
+            _ => GuardResult::Unknown,
         },
         (ConcreteVal::Enum(a), ConcreteVal::Enum(b)) => match op {
-            CmpOp::Eq => a == b,
-            CmpOp::Ne => a != b,
-            _ => false,
+            CmpOp::Eq => from_bool(a == b),
+            CmpOp::Ne => from_bool(a != b),
+            _ => GuardResult::Unknown,
         },
-        _ => false,
+        _ => GuardResult::Unknown,
     }
 }
