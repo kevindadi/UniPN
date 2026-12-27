@@ -1,13 +1,18 @@
 //! Lossless lifts into [`UniversalModel`] and explicit forgetful projections.
 //!
 //! Lifts from plain P/T nets (`Net<(), (), ()>`), [`LabeledNet`], [`PtNet`],
-//! [`TpnNet`], and [`TimedNet`] preserve structure, labels, roles, capacities,
-//! timing constraints, and arc directions with an exact [`DegradationReport`].
-//! Forgetful projections strip higher-profile constraints explicitly and record
-//! each loss in the returned report.
+//! [`TpnNet`], [`TimedNet`], [`CvnNet`], and [`HlnNet`] preserve structure,
+//! labels, roles, capacities, timing constraints, colors, data stores, and arc
+//! directions with an exact [`DegradationReport`]. Forgetful projections
+//! strip higher-profile constraints explicitly and record each loss in the
+//! returned report.
 
+use std::collections::BTreeMap;
+
+use crate::cvn::{CvnArcKind, CvnNet, CvnState};
+use crate::hln::{HlnArcKind, HlnNet, HlnResource, HlnState, HlnVal};
 use crate::labeled::{LabeledNet, Tag};
-use crate::net::{Arc, ArcDir, Marking, Net, Place, PlaceClass, Transition};
+use crate::net::{Arc, ArcDir, Marking, Net, Place, PlaceCapacity, PlaceClass, Transition};
 use crate::pt::PtNet;
 use crate::timed::{TimedNet, TimedState};
 use crate::tpn::{Interval, TpnNet, TpnTransition};
@@ -15,22 +20,12 @@ use crate::tpn::{Interval, TpnNet, TpnTransition};
 use super::gtspn::{
     ClockPolicy, Distribution, DistributionError, TimingSpec, time_interval_to_interval,
 };
+use super::hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
 use super::lpn::{
     CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalModel, UniversalNet,
     UniversalPlace, UniversalTransition,
 };
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag};
-
-const NON_LPN_DATA_FLAGS: &[(ProfileFlag, &str)] = &[
-    (
-        ProfileFlag::Color,
-        "colored token sorts and multiset expressions dropped when forgetting to discrete LPN",
-    ),
-    (
-        ProfileFlag::Data,
-        "data variables, guards, updates, and scopes dropped when forgetting to discrete LPN",
-    ),
-];
 
 fn place_class_label(class: PlaceClass<()>) -> String {
     match class {
@@ -222,6 +217,188 @@ impl TryFrom<(&TimedNet, TimedState)> for UniversalModel {
     }
 }
 
+fn hln_var_name_map(net: &HlnNet) -> BTreeMap<usize, String> {
+    let mut map = BTreeMap::new();
+    for place in &net.places {
+        if let PlaceClass::Resource(
+            HlnResource::Var { id, name } | HlnResource::Atomic { id, name },
+        ) = &place.kind
+        {
+            map.insert(*id, name.clone());
+        }
+    }
+    map
+}
+
+fn resolve_var_name(map: &BTreeMap<usize, String>, id: usize) -> String {
+    map.get(&id)
+        .cloned()
+        .unwrap_or_else(|| format!("var_{id}"))
+}
+
+impl From<&CvnNet> for UniversalNet {
+    fn from(net: &CvnNet) -> Self {
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                let mut kind = UniversalPlace::labeled(format!("{:?}", p.kind))
+                    .with_role(PlaceRoleTag::from(&p.kind))
+                    .with_capacity(p.kind.capacity(), CapacityPolicy::Reject);
+                if let PlaceClass::Resource(rt) = &p.kind {
+                    kind.metadata
+                        .insert("cvn.resource".to_string(), format!("{rt:?}"));
+                }
+                Place::new(p.id, p.name.clone(), kind)
+            })
+            .collect();
+        let transitions = net
+            .transitions
+            .iter()
+            .map(|t| {
+                let mut kind = UniversalTransition::labeled(format!("{:?}", t.kind.kind))
+                    .with_role(TransitionRoleFlags::from_role(&t.kind));
+                if let Some(scope) = &t.kind.scope {
+                    kind.metadata.insert("cvn.scope".to_string(), scope.clone());
+                }
+                if let Some(family) = &t.kind.family {
+                    kind.metadata
+                        .insert("cvn.family".to_string(), family.clone());
+                }
+                if !t.kind.anchors.is_empty() {
+                    kind.metadata
+                        .insert("cvn.anchors".to_string(), t.kind.anchors.join(","));
+                }
+                Transition::new(t.id, t.name.clone(), kind)
+            })
+            .collect();
+        let arcs = net
+            .arcs()
+            .iter()
+            .map(|arc| {
+                let data = match &arc.kind {
+                    CvnArcKind::Plain => None,
+                    CvnArcKind::Guard(expr) => Some(ArcDataSpec::guard(expr.clone())),
+                    CvnArcKind::Update(update) => Some(ArcDataSpec::update(update.clone())),
+                    CvnArcKind::DropVars(vars) => Some(ArcDataSpec::drop_vars(vars.clone())),
+                };
+                let mut kind = UniversalArc::default();
+                if let Some(spec) = data {
+                    kind = kind.with_data(spec);
+                }
+                Arc::new(arc.place, arc.transition, arc.direction, arc.weight, kind)
+            })
+            .collect();
+        Self::from_parts(places, transitions, arcs)
+    }
+}
+
+impl From<(&CvnNet, CvnState)> for UniversalModel {
+    fn from((net, initial): (&CvnNet, CvnState)) -> Self {
+        Self::from_cvn(net, initial)
+    }
+}
+
+impl From<&HlnNet> for UniversalNet {
+    fn from(net: &HlnNet) -> Self {
+        let var_names = hln_var_name_map(net);
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                let sort = match &p.kind {
+                    PlaceClass::Control(_) => ColorSort::ThreadToken,
+                    PlaceClass::Resource(
+                        HlnResource::Var { .. }
+                        | HlnResource::Atomic { .. }
+                        | HlnResource::Channel { .. },
+                    ) => ColorSort::Named("HlnVal".to_string()),
+                    PlaceClass::Resource(
+                        HlnResource::Mutex { .. }
+                        | HlnResource::RwLock { .. }
+                        | HlnResource::Semaphore { .. },
+                    ) => ColorSort::Dot,
+                };
+                let kind = UniversalPlace::labeled(format!("{:?}", p.kind))
+                    .with_role(PlaceRoleTag::from(&p.kind))
+                    .with_capacity(p.kind.capacity(), CapacityPolicy::Reject)
+                    .with_color_sort(sort);
+                Place::new(p.id, p.name.clone(), kind)
+            })
+            .collect();
+        let transitions = net
+            .transitions
+            .iter()
+            .map(|t| {
+                let mut kind = UniversalTransition::labeled(format!("{:?}", t.kind.kind))
+                    .with_role(TransitionRoleFlags::from_role(&t.kind));
+                if !t.kind.reads_vars.is_empty() || !t.kind.writes_vars.is_empty() {
+                    kind = kind.with_data(TransitionDataSpec {
+                        guard: None,
+                        guard_expr: None,
+                        update: None,
+                        reads_vars: t
+                            .kind
+                            .reads_vars
+                            .iter()
+                            .map(|&id| resolve_var_name(&var_names, id))
+                            .collect(),
+                        writes_vars: t
+                            .kind
+                            .writes_vars
+                            .iter()
+                            .map(|&id| resolve_var_name(&var_names, id))
+                            .collect(),
+                    });
+                }
+                if let Some(scope) = &t.kind.scope {
+                    kind.metadata.insert("hln.scope".to_string(), scope.clone());
+                }
+                if let Some(sid) = &t.kind.sid {
+                    kind.metadata.insert("hln.sid".to_string(), sid.clone());
+                }
+                if let Some(milestone) = &t.kind.milestone {
+                    kind.metadata
+                        .insert("hln.milestone".to_string(), milestone.clone());
+                }
+                if let Some(family) = &t.kind.family {
+                    kind.metadata
+                        .insert("hln.family".to_string(), family.clone());
+                }
+                if let Some(res_name) = &t.kind.resource_name {
+                    kind.metadata
+                        .insert("hln.resource_name".to_string(), res_name.clone());
+                }
+                Transition::new(t.id, t.name.clone(), kind)
+            })
+            .collect();
+        let arcs = net
+            .arcs()
+            .iter()
+            .map(|arc| {
+                let data = match &arc.kind {
+                    HlnArcKind::Plain => None,
+                    HlnArcKind::Guard(expr) => Some(ArcDataSpec::guard(expr.clone())),
+                    HlnArcKind::Update(update) => Some(ArcDataSpec::update(update.clone())),
+                    HlnArcKind::Havoc(vars) => Some(ArcDataSpec::havoc_vars(vars.clone())),
+                };
+                let mut kind = UniversalArc::default();
+                if let Some(spec) = data {
+                    kind = kind.with_data(spec);
+                }
+                Arc::new(arc.place, arc.transition, arc.direction, arc.weight, kind)
+            })
+            .collect();
+        Self::from_parts(places, transitions, arcs)
+    }
+}
+
+impl From<(&HlnNet, HlnState)> for UniversalModel {
+    fn from((net, initial): (&HlnNet, HlnState)) -> Self {
+        Self::from_hln(net, initial)
+    }
+}
+
 impl UniversalModel {
     /// Losslessly lift an unlabeled P/T net (`Net<(), (), ()>`) into a
     /// [`UniversalModel`].
@@ -381,27 +558,183 @@ impl UniversalModel {
         (out, step_report)
     }
 
+    /// Losslessly lift a [`CvnNet`] and initial [`CvnState`] into a
+    /// [`UniversalModel`], preserving roles, rejecting capacities, guards,
+    /// updates, scope drops, variable store values, domains, and attribution
+    /// metadata.
+    pub fn from_cvn(net: &CvnNet, initial: CvnState) -> Self {
+        let universal = UniversalNet::from(net);
+        let init_vars = initial
+            .extra
+            .vars
+            .into_iter()
+            .map(|(k, v)| (k, HlnVal::from_cvn_val(&v)))
+            .collect();
+        let data_store = DataStoreSpec {
+            init_vars,
+            domains: initial.extra.domains,
+            initial_tokens: BTreeMap::new(),
+        };
+        let mut profiles = Self::infer_profile_with_store(&universal, &data_store);
+        profiles.insert(ProfileFlag::Labeled);
+        Self {
+            net: universal,
+            initial: initial.marking,
+            profiles,
+            data_store,
+            degradations: DegradationReport::new(),
+        }
+    }
+
+    /// Losslessly lift an [`HlnNet`] and initial [`HlnState`] into a
+    /// [`UniversalModel`], preserving color sorts, initial colored tokens,
+    /// variable values, guards, updates, havoc sets, read/write metadata, and
+    /// concurrency roles.
+    pub fn from_hln(net: &HlnNet, initial: HlnState) -> Self {
+        let var_names = hln_var_name_map(net);
+        let universal = UniversalNet::from(net);
+        let init_vars = initial
+            .vars
+            .into_iter()
+            .map(|(id, val)| (resolve_var_name(&var_names, id), val))
+            .collect();
+        let data_store = DataStoreSpec {
+            init_vars,
+            domains: BTreeMap::new(),
+            initial_tokens: initial.control_tokens,
+        };
+        let mut profiles = Self::infer_profile_with_store(&universal, &data_store);
+        profiles.insert(ProfileFlag::Labeled);
+        Self {
+            net: universal,
+            initial: initial.marking,
+            profiles,
+            data_store,
+            degradations: DegradationReport::new(),
+        }
+    }
+
+    /// Strip data guards, updates, scope drops, havoc sets, variable read/write
+    /// annotations, initial variable bindings, and domains while preserving
+    /// color sorts, colored arc expressions, and initial colored tokens.
+    pub fn forget_data(&self) -> (Self, DegradationReport) {
+        let mut out = self.clone();
+        let mut step_report = DegradationReport::new();
+
+        let mut had_data = out.data_store.has_data();
+        out.data_store.init_vars.clear();
+        out.data_store.domains.clear();
+
+        for transition in &mut out.net.transitions {
+            if let Some(data) = transition.kind.data.take()
+                && !data.is_empty()
+            {
+                had_data = true;
+            }
+        }
+
+        let needs_arc_rewrite = out
+            .net
+            .arcs()
+            .iter()
+            .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_data));
+        if needs_arc_rewrite {
+            had_data = true;
+            let (places, transitions, mut arcs) = out.net.into_parts();
+            for arc in &mut arcs {
+                if let Some(spec) = &mut arc.kind.data {
+                    spec.guard = None;
+                    spec.update = None;
+                    spec.drop_vars.clear();
+                    spec.havoc_vars.clear();
+                    if spec.is_empty() {
+                        arc.kind.data = None;
+                    }
+                }
+            }
+            out.net = UniversalNet::from_parts(places, transitions, arcs);
+        }
+
+        if out.profiles.contains(ProfileFlag::Data) || had_data {
+            out.profiles.remove(ProfileFlag::Data);
+            step_report.record(
+                "forget_data",
+                Some(ProfileFlag::Data),
+                ApproximationKind::OverApprox,
+                "data variables, guards, updates, scopes, and havoc sets dropped when relaxing data constraints",
+            );
+        }
+
+        out.degradations = self.degradations.clone();
+        out.degradations.extend(step_report.clone());
+        (out, step_report)
+    }
+
+    /// Strip token color sorts, colored arc expressions, and initial colored
+    /// control tokens while preserving data guards, updates, and variable
+    /// bindings.
+    pub fn forget_color(&self) -> (Self, DegradationReport) {
+        let mut out = self.clone();
+        let mut step_report = DegradationReport::new();
+
+        let mut had_color = out.data_store.has_colored_tokens();
+        out.data_store.initial_tokens.clear();
+
+        for place in &mut out.net.places {
+            if let Some(sort) = place.kind.color_sort.take()
+                && sort.is_colored()
+            {
+                had_color = true;
+            }
+        }
+
+        let needs_arc_rewrite = out
+            .net
+            .arcs()
+            .iter()
+            .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_color));
+        if needs_arc_rewrite {
+            had_color = true;
+            let (places, transitions, mut arcs) = out.net.into_parts();
+            for arc in &mut arcs {
+                if let Some(spec) = &mut arc.kind.data {
+                    spec.arc_expr = None;
+                    if spec.is_empty() {
+                        arc.kind.data = None;
+                    }
+                }
+            }
+            out.net = UniversalNet::from_parts(places, transitions, arcs);
+        }
+
+        if out.profiles.contains(ProfileFlag::Color) || had_color {
+            out.profiles.remove(ProfileFlag::Color);
+            step_report.record(
+                "forget_color",
+                Some(ProfileFlag::Color),
+                ApproximationKind::OverApprox,
+                "colored token sorts, arc expressions, and initial colored tokens dropped",
+            );
+        }
+
+        out.degradations = self.degradations.clone();
+        out.degradations.extend(step_report.clone());
+        (out, step_report)
+    }
+
     /// Strip all non-LPN profile flags and payloads (`Stochastic`, `Time`,
-    /// `ArcTime`, `Color`, `Data`), returning the relaxed model and the
+    /// `ArcTime`, `Data`, `Color`), returning the relaxed model and the
     /// degradation entries introduced by this step.
     ///
     /// When [`UnipnProfile::is_lpn_subset`](super::profile::UnipnProfile::is_lpn_subset)
-    /// is already true and no timing payloads are attached, this returns an
-    /// identical clone and an empty (exact) report.
+    /// is already true and no timing/data/color payloads are attached, this
+    /// returns an identical clone and an empty (exact) report.
     pub fn forget_to_lpn(&self) -> (Self, DegradationReport) {
-        let (mut out, mut step_report) = self.forget_timing();
-
-        for &(flag, detail) in NON_LPN_DATA_FLAGS {
-            if out.profiles.contains(flag) {
-                out.profiles.remove(flag);
-                step_report.record(
-                    "forget_to_lpn",
-                    Some(flag),
-                    ApproximationKind::OverApprox,
-                    detail,
-                );
-            }
-        }
+        let (untimed, mut step_report) = self.forget_timing();
+        let (no_data, data_step) = untimed.forget_data();
+        step_report.extend(data_step);
+        let (mut out, color_step) = no_data.forget_color();
+        step_report.extend(color_step);
 
         out.degradations = self.degradations.clone();
         out.degradations.extend(step_report.clone());
@@ -411,28 +744,19 @@ impl UniversalModel {
     /// Project this model to a dense-time [`TpnNet<String, String>`], returning
     /// the net, initial marking, and cumulative [`DegradationReport`].
     ///
-    /// Stochastic densities, color/data flags, priorities, arc age intervals,
-    /// non-enabling-memory clock policies, core bindings, urgency, place
-    /// capacities, and broadcast arcs are reported explicitly rather than
+    /// Stochastic densities, data/color payloads and flags, priorities, arc age
+    /// intervals, non-enabling-memory clock policies, core bindings, urgency,
+    /// place capacities, and broadcast arcs are reported explicitly rather than
     /// dropped silently.
     pub fn to_tpn_net(&self) -> (TpnNet<String, String>, Marking, DegradationReport) {
         let mut report = self.degradations.clone();
-        let (mut untimed_stoch, stoch_step) = self.forget_stochastic();
+        let (no_stoch, stoch_step) = self.forget_stochastic();
         report.extend(stoch_step);
-
-        for &(flag, detail) in NON_LPN_DATA_FLAGS {
-            if untimed_stoch.profiles.contains(flag) {
-                untimed_stoch.profiles.remove(flag);
-                report.record(
-                    "to_tpn_net",
-                    Some(flag),
-                    ApproximationKind::OverApprox,
-                    detail,
-                );
-            }
-        }
-
-        let (plain_model, prio_step) = untimed_stoch.forget_priorities();
+        let (no_data, data_step) = no_stoch.forget_data();
+        report.extend(data_step);
+        let (no_color, color_step) = no_data.forget_color();
+        report.extend(color_step);
+        let (plain_model, prio_step) = no_color.forget_priorities();
         report.extend(prio_step);
 
         let has_arc_time = plain_model.profiles.contains(ProfileFlag::ArcTime)

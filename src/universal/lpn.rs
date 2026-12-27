@@ -10,12 +10,14 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cvn::expr::{BoolExpr, VarUpdate};
 use crate::net::{
     ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TransitionId, TransitionRole,
 };
 use crate::tpn::Interval;
 
 use super::gtspn::{ArcTiming, Distribution, DistributionError, TimingSpec};
+use super::hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
 use super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
 /// How a bounded place responds when a transition tries to push its token
@@ -120,6 +122,9 @@ pub struct UniversalPlace {
     /// Whether overflow clamping on this place is intentional saturation.
     #[serde(default)]
     pub saturate: bool,
+    /// Optional token color sort (CPN / HLPN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_sort: Option<ColorSort>,
     /// Extensible key-value metadata for lossless round-trips and codecs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
@@ -163,6 +168,12 @@ impl UniversalPlace {
         self.saturate = saturate;
         self
     }
+
+    /// Set the token [`ColorSort`] carried by this place.
+    pub fn with_color_sort(mut self, sort: ColorSort) -> Self {
+        self.color_sort = Some(sort);
+        self
+    }
 }
 
 /// Transition kind payload for [`UniversalNet`].
@@ -179,6 +190,9 @@ pub struct UniversalTransition {
     /// Optional timing and stochastic firing annotation (GTSPN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<TimingSpec>,
+    /// Optional data guard, update, and variable read/write metadata (HLPN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<TransitionDataSpec>,
     /// Extensible key-value metadata for lossless round-trips and codecs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
@@ -222,6 +236,12 @@ impl UniversalTransition {
         self
     }
 
+    /// Set the transition's HLPN [`TransitionDataSpec`].
+    pub fn with_data(mut self, data: TransitionDataSpec) -> Self {
+        self.data = Some(data);
+        self
+    }
+
     /// Return `None` for silent (empty-label) transitions and `Some(label)` otherwise.
     pub fn observable_label(&self) -> Option<&str> {
         if self.label.is_empty() {
@@ -233,12 +253,15 @@ impl UniversalTransition {
 }
 
 /// Arc kind payload for [`UniversalNet`], carrying optional token age timing
-/// (GTSPN) and extensible metadata.
+/// (GTSPN), color/data inscriptions (CPN/HLPN), and extensible metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UniversalArc {
     /// Optional token age interval annotation (TAPAAL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<ArcTiming>,
+    /// Optional guard, update, scope-drop, havoc, or colored arc expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ArcDataSpec>,
     /// Extensible key-value metadata for lossless round-trips and codecs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
@@ -250,6 +273,12 @@ impl UniversalArc {
         self.timing = Some(timing);
         self
     }
+
+    /// Attach an [`ArcDataSpec`] inscription to this arc.
+    pub fn with_data(mut self, data: ArcDataSpec) -> Self {
+        self.data = Some(data);
+        self
+    }
 }
 
 /// The universal Petri-net graph over [`UniversalPlace`], [`UniversalTransition`],
@@ -257,42 +286,61 @@ impl UniversalArc {
 pub type UniversalNet = Net<UniversalPlace, UniversalTransition, UniversalArc>;
 
 /// Self-contained universal model: net structure, initial marking, active
-/// [`UnipnProfile`], and accumulated [`DegradationReport`].
+/// [`UnipnProfile`], optional [`DataStoreSpec`], and accumulated
+/// [`DegradationReport`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UniversalModel {
     pub net: UniversalNet,
     pub initial: Marking,
     pub profiles: UnipnProfile,
+    #[serde(default, skip_serializing_if = "DataStoreSpec::is_empty")]
+    pub data_store: DataStoreSpec,
     #[serde(default)]
     pub degradations: DegradationReport,
 }
 
 impl UniversalModel {
-    /// Create a model from `net` and `initial`, inferring active LPN flags
-    /// and starting with an empty [`DegradationReport`].
+    /// Create a model from `net` and `initial`, inferring active flags
+    /// and starting with an empty [`DataStoreSpec`] and [`DegradationReport`].
     pub fn new(net: UniversalNet, initial: Marking) -> Self {
         let profiles = Self::infer_profile(&net);
         Self {
             net,
             initial,
             profiles,
+            data_store: DataStoreSpec::default(),
             degradations: DegradationReport::new(),
         }
     }
 
-    /// Create a model with an explicit [`UnipnProfile`] and an empty
-    /// [`DegradationReport`].
+    /// Create a model with an explicit [`UnipnProfile`] and empty
+    /// [`DataStoreSpec`] and [`DegradationReport`].
     pub fn with_profiles(net: UniversalNet, initial: Marking, profiles: UnipnProfile) -> Self {
         Self {
             net,
             initial,
             profiles,
+            data_store: DataStoreSpec::default(),
             degradations: DegradationReport::new(),
         }
     }
 
-    /// Infer the discrete LPN feature flags actually used by `net`.
+    /// Attach an initial [`DataStoreSpec`] and union any inferred color/data
+    /// flags into `self.profiles` without clearing caller-supplied flags.
+    pub fn with_data_store(mut self, store: DataStoreSpec) -> Self {
+        let inferred = Self::infer_profile_with_store(&self.net, &store);
+        self.profiles |= inferred;
+        self.data_store = store;
+        self
+    }
+
+    /// Infer the feature flags actually used by `net`.
     pub fn infer_profile(net: &UniversalNet) -> UnipnProfile {
+        Self::infer_profile_with_store(net, &DataStoreSpec::default())
+    }
+
+    /// Infer the feature flags actually used by `net` and `store`.
+    pub fn infer_profile_with_store(net: &UniversalNet, store: &DataStoreSpec) -> UnipnProfile {
         let mut profile = UnipnProfile::PT;
 
         let has_labels_or_roles = net
@@ -340,6 +388,32 @@ impl UniversalModel {
             .any(|a| a.kind.timing.as_ref().is_some_and(|at| at.age_interval.is_some()))
         {
             profile.insert(ProfileFlag::ArcTime);
+        }
+
+        let has_color = net
+            .places
+            .iter()
+            .any(|p| p.kind.color_sort.as_ref().is_some_and(ColorSort::is_colored))
+            || net
+                .arcs()
+                .iter()
+                .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_color))
+            || store.has_colored_tokens();
+        if has_color {
+            profile.insert(ProfileFlag::Color);
+        }
+
+        let has_data = net
+            .transitions
+            .iter()
+            .any(|t| t.kind.data.as_ref().is_some_and(|d| !d.is_empty()))
+            || net
+                .arcs()
+                .iter()
+                .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_data))
+            || store.has_data();
+        if has_data {
+            profile.insert(ProfileFlag::Data);
         }
 
         profile
@@ -440,6 +514,73 @@ impl UniversalBuilder {
             ArcDir::Input,
             weight,
             UniversalArc::default().with_timing(ArcTiming::age(age)),
+        );
+    }
+
+    /// Add a labeled, unbounded place carrying a [`ColorSort`] holding `tokens`.
+    pub fn add_colored_place(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        tokens: usize,
+        sort: ColorSort,
+    ) -> PlaceId {
+        self.add_marked_place(
+            name,
+            UniversalPlace::labeled(label).with_color_sort(sort),
+            tokens,
+        )
+    }
+
+    /// Add a weighted input arc guarded by a three-valued [`BoolExpr`].
+    pub fn add_guarded_input(
+        &mut self,
+        place: PlaceId,
+        transition: TransitionId,
+        weight: usize,
+        guard: BoolExpr,
+    ) {
+        self.add_arc(
+            place,
+            transition,
+            ArcDir::Input,
+            weight,
+            UniversalArc::default().with_data(ArcDataSpec::guard(guard)),
+        );
+    }
+
+    /// Add a weighted output arc applying a simultaneous [`VarUpdate`].
+    pub fn add_update_output(
+        &mut self,
+        transition: TransitionId,
+        place: PlaceId,
+        weight: usize,
+        update: VarUpdate,
+    ) {
+        self.add_arc(
+            place,
+            transition,
+            ArcDir::Output,
+            weight,
+            UniversalArc::default().with_data(ArcDataSpec::update(update)),
+        );
+    }
+
+    /// Add a directed arc carrying a colored arc expression.
+    pub fn add_colored_arc(
+        &mut self,
+        place: PlaceId,
+        transition: TransitionId,
+        direction: ArcDir,
+        weight: usize,
+        arc_expr: impl Into<String>,
+    ) {
+        self.add_arc(
+            place,
+            transition,
+            direction,
+            weight,
+            UniversalArc::default().with_data(ArcDataSpec::arc_expr(arc_expr)),
         );
     }
 

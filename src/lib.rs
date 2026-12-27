@@ -105,8 +105,9 @@ pub use timed::{
 };
 pub use tpn::{Interval, IntervalError, TpnBuilder, TpnNet, TpnTransition, UpperBound};
 pub use universal::{
-    ApproximationKind, ArcTiming, CapacityPolicy, ClockPolicy, DegradationEntry, DegradationReport,
-    Distribution, DistributionError, PlaceRoleTag, PriorityView, ProfileFlag, TimingSpec,
-    TransitionRoleFlags, UnipnProfile, UniversalArc, UniversalBuilder, UniversalModel,
-    UniversalNet, UniversalPlace, UniversalTransition, time_interval_to_interval,
+    ApproximationKind, ArcDataSpec, ArcTiming, CapacityPolicy, ClockPolicy, ColorSort,
+    DataStoreSpec, DegradationEntry, DegradationReport, Distribution, DistributionError,
+    PlaceRoleTag, PriorityView, ProfileFlag, TimingSpec, TransitionDataSpec, TransitionRoleFlags,
+    UnipnProfile, UniversalArc, UniversalBuilder, UniversalModel, UniversalNet, UniversalPlace,
+    UniversalTransition, time_interval_to_interval,
 };
