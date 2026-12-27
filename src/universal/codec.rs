@@ -16,6 +16,48 @@ use crate::net::{PlaceId, TransitionId};
 use super::lpn::UniversalModel;
 use super::profile::{DegradationReport, UnipnProfile};
 
+/// Schema identifier carried by [`UnipnJsonEnvelope`].
+pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/1";
+
+/// Schema identifier carried by [`UnipnReportEnvelope`].
+pub const UNIPN_REPORT_SCHEMA: &str = "unipn-report/1";
+
+/// Versioned JSON interchange envelope wrapping a [`UniversalModel`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnipnJsonEnvelope {
+    pub schema: String,
+    pub model: UniversalModel,
+}
+
+impl UnipnJsonEnvelope {
+    /// Wrap `model` with [`UNIPN_MODEL_SCHEMA`].
+    pub fn new(model: UniversalModel) -> Self {
+        Self {
+            schema: UNIPN_MODEL_SCHEMA.to_string(),
+            model,
+        }
+    }
+}
+
+/// Versioned JSON envelope wrapping any serializable analysis report payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnipnReportEnvelope<T> {
+    pub schema: String,
+    pub kind: String,
+    pub payload: T,
+}
+
+impl<T> UnipnReportEnvelope<T> {
+    /// Wrap `payload` with [`UNIPN_REPORT_SCHEMA`] and a caller-chosen `kind` label.
+    pub fn new(kind: impl Into<String>, payload: T) -> Self {
+        Self {
+            schema: UNIPN_REPORT_SCHEMA.to_string(),
+            kind: kind.into(),
+            payload,
+        }
+    }
+}
+
 /// Bidirectional mapping between UniPN node IDs and external format identifiers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdMap {

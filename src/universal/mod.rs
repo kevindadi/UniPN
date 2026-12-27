@@ -26,15 +26,21 @@ pub mod interval;
 pub mod lpn;
 pub mod profile;
 pub mod semantics;
+pub mod validate;
 
 pub use backend::{
     BackendResult, BackendTraceStep, BackendVerdict, BuiltinLpnBackend, PnBackend, QuerySpec,
 };
-pub use codec::{CodecError, ExternalCodec, IdMap};
+pub use codec::{
+    CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope,
+    UnipnReportEnvelope,
+};
 pub use expr::{
     BoolExpr, CmpOp, ConcreteVal, DataVal, Expr, GuardResult, Op, Val, VarUpdate, eval_expr,
     eval_guard,
 };
+#[cfg(feature = "json")]
+pub use formats::JsonCodec;
 pub use formats::{LolaCodec, OrisCodec, PnmlCodec, RomeoCodec, TapaalCodec, TinaCodec};
 pub use gtspn::{ArcTiming, ClockPolicy, Distribution, DistributionError, TimingSpec};
 pub use hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
@@ -47,6 +53,7 @@ pub use profile::{
     ApproximationKind, DegradationEntry, DegradationReport, ProfileFlag, UnipnProfile,
 };
 pub use semantics::PriorityView;
+pub use validate::ValidationError;
 
 /// Hint marker kept empty; callers select codecs by type or format id.
 pub use codec::ExternalCodec as ExternalFormatHint;

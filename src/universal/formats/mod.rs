@@ -1,5 +1,7 @@
 //! External Petri-net format codecs (PNML, Tina, LoLA, Romeo, TAPAAL, ORIS).
 
+#[cfg(feature = "json")]
+pub mod json;
 pub mod lola;
 pub mod oris;
 pub mod pnml;
@@ -8,6 +10,8 @@ pub mod tapaal;
 pub mod tina;
 pub mod xml;
 
+#[cfg(feature = "json")]
+pub use json::JsonCodec;
 pub use lola::LolaCodec;
 pub use oris::OrisCodec;
 pub use pnml::PnmlCodec;

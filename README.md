@@ -8,7 +8,8 @@ It intentionally implements **no tool-specific Petri-net frontends** (no dedicat
 
 - **Single intermediate representation** (`universal::UniversalModel` over `net::Net`): ordinary P/T, extended arcs (`Read`, `Inhibitor`, `Reset`, `Broadcast`), labels/roles, static priorities, dense-time intervals, arc age intervals, stochastic delay distributions, token color sorts, and data guards/updates.
 - **Explicit degradation ledger** (`DegradationReport`, `ApproximationKind`): every lossy projection or format export records what changed and its soundness polarity (`Exact`, `Extension`, `OverApprox`, `UnderApprox`, `Incomplete`).
-- **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML.
+- **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML, plus an optional lossless **`JsonCodec`** (`unipn-model/1`, feature `json`) and structural validator (`UniversalModel::validate`).
+- **Versioned JSON envelopes** (`UnipnJsonEnvelope`, `UnipnReportEnvelope`): schema-tagged model (`unipn-model/1`) and analysis report (`unipn-report/1`) serialization with zero extra default runtime dependencies.
 - **Pluggable verification backends** (`PnBackend` + `BuiltinLpnBackend`) with witness ID resolution back to caller provenance.
 - **Net-agnostic analysis engines** (`analysis`): reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, and optional dense-time DBM state-class graphs (`timed` feature).
 
@@ -20,6 +21,9 @@ unipn = { git = "https://github.com/kevindadi/UniPN" }
 
 # Discrete-only consumers
 unipn = { git = "https://github.com/kevindadi/UniPN", default-features = false }
+
+# Enable lossless unipn-model/1 JsonCodec (adds optional serde_json)
+unipn = { git = "https://github.com/kevindadi/UniPN", features = ["json"] }
 ```
 
 ```rust
@@ -54,8 +58,10 @@ Only two focused documents are maintained in this repository:
 ```bash
 cargo test
 cargo test --no-default-features
-cargo clippy --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo test --all-features
+cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
 
 ## License

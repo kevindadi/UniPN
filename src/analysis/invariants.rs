@@ -60,11 +60,13 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::net::{ArcDir, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, TransitionId};
 
 /// A minimal-support semiflow: strictly positive coefficients on its support,
 /// sorted by id, with greatest common divisor 1.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Semiflow<I> {
     entries: Vec<(I, u64)>,
 }
@@ -121,7 +123,7 @@ impl PSemiflow {
 }
 
 /// Bounds on the Farkas computation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarkasLimits {
     /// The most rows the elimination may hold at once (counted before the
     /// minimal-support filter of each step). Each row stores one `i128` per
@@ -137,7 +139,7 @@ impl Default for FarkasLimits {
 
 /// Why no semiflows were returned. There is never a partial answer: a missing
 /// minimal semiflow would read as a missing invariant.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SemiflowError {
     /// A coefficient left `i128` during elimination, or a final coefficient
     /// does not fit in `u64`.
@@ -238,7 +240,7 @@ fn entry(incidence: &Incidence, place: PlaceId, transition: TransitionId) -> i12
 }
 
 /// Whether a P-semiflow is an invariant of the net's markings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InvariantStatus {
     /// `yᵀ·M = yᵀ·M₀` in every reachable marking.
     Holds,

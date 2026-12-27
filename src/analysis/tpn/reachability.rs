@@ -36,6 +36,8 @@
 //!   alternative [`DisablingPolicy::NewestFirst`] discards the newest. This
 //!   choice genuinely changes the reachable markings.
 
+use serde::{Deserialize, Serialize};
+
 use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, explore};
 use crate::net::{Marking, TransitionId};
 use crate::universal::UniversalNet;
@@ -52,7 +54,7 @@ use super::state_class::{InstanceKey, StateClass};
 /// See Bérard, Cassez, Haddad, Lime, Roux, "Comparison of Different Semantics
 /// for Time Petri Nets", ATVA 2005 (LNCS 3707), where these are the
 /// *intermediate* (`I`) and *atomic* (`A`) semantics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NewlyEnabled {
     /// `u` is newly enabled iff `u ∈ En(M')` and (`u = t_f` or
     /// `u ∉ En(M − Pre(t_f))`): the memory test uses the intermediate marking
@@ -65,7 +67,7 @@ pub enum NewlyEnabled {
 }
 
 /// How many instances of a transition may be enabled at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Servers {
     /// Single-server: one instance per transition, regardless of the enabling
     /// degree. The classical TPN semantics.
@@ -76,7 +78,7 @@ pub enum Servers {
 }
 
 /// The instance policies of the multi-server semantics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MultiServerConfig {
     pub firing: FiringPolicy,
     pub disabling: DisablingPolicy,
@@ -93,7 +95,7 @@ impl Default for MultiServerConfig {
 }
 
 /// Which instance of a transition fires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FiringPolicy {
     /// Any firable instance may fire (the non-deterministic choice). Same
     /// reachable markings as [`FiringPolicy::OldestFirst`] (strong timed simulation,
@@ -105,7 +107,7 @@ pub enum FiringPolicy {
 }
 
 /// Which instances are disabled when the enabling degree drops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DisablingPolicy {
     /// The oldest instances are disabled first (First Enabled First Disabled,
     /// FEFD — Boucheneb et al.'s policy: "the first clock in `enab` is
@@ -124,7 +126,7 @@ pub enum DisablingPolicy {
 /// memory policy for discrete-event modelling; single-server is the default
 /// because it is the classical Merlin–Farber semantics, with multi-server an
 /// extension (Boucheneb, Lime, Roux, PETRI NETS 2013).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TpnSemantics {
     pub newly_enabled: NewlyEnabled,
     pub servers: Servers,
