@@ -356,32 +356,15 @@ impl UniversalModel {
                         *expr = expr.substitute_params(&concrete_params);
                     }
                 }
-                let mut fold_weight: Option<usize> = None;
-                let mut kept_in = Vec::with_capacity(spec.input_patterns.len());
                 let simple_dir = !matches!(arc.direction, ArcDir::Reset | ArcDir::Broadcast { .. });
+                let mut fold_in_weight: Option<usize> = None;
+                let mut all_in_foldable = true;
+                let mut any_in_had_params = false;
+                let mut in_terms = Vec::with_capacity(spec.input_patterns.len());
                 for mut term in spec.input_patterns.drain(..) {
-                    let had_p = term.has_params();
+                    any_in_had_params |= term.has_params();
                     term.multiplicity = term.multiplicity.substitute_params(&concrete_params);
-                    if let TokenPattern::Wildcard = term.pattern
-                        && let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
-                    {
-                        if n <= 0 {
-                            return Err(InstantiationError::InvalidEvaluatedWeight {
-                                arc_index,
-                                detail: format!("multiplicity must be > 0, got {n}"),
-                            });
-                        }
-                        let w = usize::try_from(n).map_err(|_| {
-                            InstantiationError::InvalidEvaluatedWeight {
-                                arc_index,
-                                detail: format!("weight {n} overflows usize"),
-                            }
-                        })?;
-                        if simple_dir && had_p {
-                            fold_weight = Some(fold_weight.map_or(w, |prev| prev.saturating_add(w)));
-                            continue;
-                        }
-                    } else if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
+                    if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
                         && n <= 0
                     {
                         return Err(InstantiationError::InvalidEvaluatedWeight {
@@ -389,35 +372,39 @@ impl UniversalModel {
                             detail: format!("multiplicity must be > 0, got {n}"),
                         });
                     }
-                    kept_in.push(term);
+                    let foldable = matches!(
+                        &term.pattern,
+                        TokenPattern::Wildcard | TokenPattern::Exact(DataVal::Unit)
+                    ) && matches!(
+                        term.multiplicity,
+                        Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) if n > 0
+                    );
+                    if foldable {
+                        if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity {
+                            let w = usize::try_from(n).map_err(|_| {
+                                InstantiationError::InvalidEvaluatedWeight {
+                                    arc_index,
+                                    detail: format!("weight {n} overflows usize"),
+                                }
+                            })?;
+                            fold_in_weight =
+                                Some(fold_in_weight.map_or(w, |prev| prev.saturating_add(w)));
+                        }
+                    } else {
+                        all_in_foldable = false;
+                    }
+                    in_terms.push(term);
                 }
-                spec.input_patterns = kept_in;
 
-                let mut kept_out = Vec::with_capacity(spec.output_terms.len());
+                let mut fold_out_weight: Option<usize> = None;
+                let mut all_out_foldable = true;
+                let mut any_out_had_params = false;
+                let mut out_terms = Vec::with_capacity(spec.output_terms.len());
                 for mut term in spec.output_terms.drain(..) {
-                    let had_p = term.has_params();
+                    any_out_had_params |= term.has_params();
                     term.value = term.value.substitute_params(&concrete_params);
                     term.multiplicity = term.multiplicity.substitute_params(&concrete_params);
-                    if !term.is_colored()
-                        && let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
-                    {
-                        if n <= 0 {
-                            return Err(InstantiationError::InvalidEvaluatedWeight {
-                                arc_index,
-                                detail: format!("multiplicity must be > 0, got {n}"),
-                            });
-                        }
-                        let w = usize::try_from(n).map_err(|_| {
-                            InstantiationError::InvalidEvaluatedWeight {
-                                arc_index,
-                                detail: format!("weight {n} overflows usize"),
-                            }
-                        })?;
-                        if simple_dir && had_p {
-                            fold_weight = Some(fold_weight.map_or(w, |prev| prev.saturating_add(w)));
-                            continue;
-                        }
-                    } else if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
+                    if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity
                         && n <= 0
                     {
                         return Err(InstantiationError::InvalidEvaluatedWeight {
@@ -425,11 +412,45 @@ impl UniversalModel {
                             detail: format!("multiplicity must be > 0, got {n}"),
                         });
                     }
-                    kept_out.push(term);
+                    let foldable = !term.is_colored()
+                        && matches!(
+                            term.multiplicity,
+                            Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) if n > 0
+                        );
+                    if foldable {
+                        if let Expr::Lit(Val::Concrete(ConcreteVal::Int(n))) = term.multiplicity {
+                            let w = usize::try_from(n).map_err(|_| {
+                                InstantiationError::InvalidEvaluatedWeight {
+                                    arc_index,
+                                    detail: format!("weight {n} overflows usize"),
+                                }
+                            })?;
+                            fold_out_weight =
+                                Some(fold_out_weight.map_or(w, |prev| prev.saturating_add(w)));
+                        }
+                    } else {
+                        all_out_foldable = false;
+                    }
+                    out_terms.push(term);
                 }
-                spec.output_terms = kept_out;
 
-                if let Some(w) = fold_weight {
+                // Only fold into `arc.weight` when EVERY term on the arc side collapses
+                // cleanly, so no sibling term can ever shadow the folded weight.
+                let mut folded_weight = None;
+                if simple_dir && any_in_had_params && all_in_foldable && !in_terms.is_empty() {
+                    folded_weight = fold_in_weight;
+                    spec.input_patterns.clear();
+                } else {
+                    spec.input_patterns = in_terms;
+                }
+                if simple_dir && any_out_had_params && all_out_foldable && !out_terms.is_empty() {
+                    folded_weight = fold_out_weight;
+                    spec.output_terms.clear();
+                } else {
+                    spec.output_terms = out_terms;
+                }
+
+                if let Some(w) = folded_weight {
                     arc.weight = w;
                 }
                 if spec.is_empty() {
@@ -438,6 +459,44 @@ impl UniversalModel {
             }
         }
         out.net = UniversalNet::from_parts(places, transitions, arcs);
+
+        // Reject any remaining unbound `Expr::Param` anywhere in the instantiated model.
+        let mut unbound = std::collections::BTreeSet::new();
+        for tr in &out.net.transitions {
+            if let Some(data) = &tr.kind.data {
+                if let Some(g) = &data.guard {
+                    g.collect_params(&mut unbound);
+                }
+                if let Some(u) = &data.update {
+                    for expr in u.values() {
+                        expr.collect_params(&mut unbound);
+                    }
+                }
+            }
+        }
+        for arc in out.net.arcs() {
+            if let Some(data) = &arc.kind.data {
+                if let Some(g) = &data.guard {
+                    g.collect_params(&mut unbound);
+                }
+                if let Some(u) = &data.update {
+                    for expr in u.values() {
+                        expr.collect_params(&mut unbound);
+                    }
+                }
+                for term in &data.input_patterns {
+                    term.multiplicity.collect_params(&mut unbound);
+                }
+                for term in &data.output_terms {
+                    term.value.collect_params(&mut unbound);
+                    term.multiplicity.collect_params(&mut unbound);
+                }
+            }
+        }
+        if let Some(name) = unbound.into_iter().next() {
+            return Err(InstantiationError::MissingParameter { name });
+        }
+
         out.param_spec = ParamSpec::new();
         out.profiles.remove(ProfileFlag::Parametric);
         out.profiles |= Self::infer_profile_with_store(

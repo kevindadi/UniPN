@@ -177,3 +177,20 @@ fn invalid_distribution_records_incomplete_on_forget_stochastic() {
     let (_, step) = model.forget_stochastic();
     assert_eq!(step.overall_kind(), ApproximationKind::Incomplete);
 }
+
+#[test]
+fn forget_stochastic_marks_non_enclosing_interval_incomplete() {
+    let mut b = UniversalBuilder::new();
+    let p = b.add_labeled_place("p", "P", 1);
+    let t = b.add_timed_transition(
+        "t",
+        "T",
+        TimingSpec::interval(Interval::closed(1, 2))
+            .with_distribution(Distribution::Deterministic { delay: 5.0 }),
+    );
+    b.add_input(p, t, 1);
+    let model = b.build_model();
+    assert_eq!(model.validate(), Ok(()));
+    let (_, step) = model.forget_stochastic();
+    assert_eq!(step.overall_kind(), ApproximationKind::Incomplete);
+}

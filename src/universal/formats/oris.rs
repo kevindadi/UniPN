@@ -353,6 +353,8 @@ impl ExternalCodec for OrisCodec {
                 });
             }
             let label = transition.attr("label").unwrap_or(ext);
+            let has_eft = transition.attr("eft").is_some();
+            let has_lft = transition.attr("lft").is_some();
             let eft = match transition.attr("eft") {
                 Some(raw) => raw.parse::<u64>().map_err(|_| CodecError::ParseError {
                     format: ORIS_FORMAT,
@@ -371,7 +373,7 @@ impl ExternalCodec for OrisCodec {
                 })?,
                 None => UpperBound::Infinity,
             };
-            let interval = Interval::new(eft, eft_open, upper).map_err(|e| {
+            let explicit_interval = Interval::new(eft, eft_open, upper).map_err(|e| {
                 CodecError::ParseError {
                     format: ORIS_FORMAT,
                     detail: format!("invalid interval on transition '{ext}': {e:?}"),
@@ -395,12 +397,16 @@ impl ExternalCodec for OrisCodec {
                 })?),
                 None => None,
             };
-            let mut timing = TimingSpec::interval(interval).with_policy(policy);
+            let mut timing = TimingSpec::interval(explicit_interval).with_policy(policy);
             if let Some(dist_node) = transition.child("distribution") {
-                timing = timing.with_distribution(parse_distribution(
-                    dist_node,
-                    explicit_priority.unwrap_or(0),
-                )?);
+                let dist = parse_distribution(dist_node, explicit_priority.unwrap_or(0))?;
+                if !has_eft
+                    && !has_lft
+                    && let Ok((support, _)) = dist.support_enclosure()
+                {
+                    timing.interval = support;
+                }
+                timing = timing.with_distribution(dist);
             }
             let tid = builder.add_timed_transition(ext, label, timing);
             if let Some(prio) = explicit_priority {

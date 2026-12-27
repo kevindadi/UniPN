@@ -167,3 +167,61 @@ fn json_codec_v2_round_trips_count_bag_and_symbolic_marking() {
     assert!(imp_deg.is_exact());
     assert_eq!(decoded, model);
 }
+
+#[test]
+fn instantiate_preserves_siblings_and_rejects_unbound_param_and_forget_strips_data() {
+    use unipn::{HigherOrderConfig, HigherOrderNetView};
+
+    // 1. Sibling non-foldable term prevents dropping folded parametric multiplicity.
+    let mut b = UniversalBuilder::new();
+    let p0 = b.add_marked_place("p0", UniversalPlace::labeled("P0"), 3);
+    let p1 = b.add_marked_place("p1", UniversalPlace::labeled("P1"), 0);
+    let t = b.add_labeled_transition("t", "t");
+    b.add_arc(
+        p0,
+        t,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![
+                InputArcTerm::wildcard(Expr::param("k")),
+                InputArcTerm::bind("x"),
+            ],
+            ..Default::default()
+        }),
+    );
+    b.add_output(t, p1, 1);
+    let mut pspec = ParamSpec::new();
+    pspec.declare("k", ColorSort::Int { domain: Some((1, 3)) }, None);
+    let model = b.build_model().with_param_spec(pspec);
+    let inst = model
+        .instantiate(&BTreeMap::from([("k".into(), DataVal::int(2))]))
+        .unwrap();
+    let spec = inst.net.arcs()[0].kind.data.as_ref().unwrap();
+    assert_eq!(spec.input_patterns.len(), 2);
+
+    // 2. Unbound Expr::Param in guard is rejected by instantiate() and cleared by forget_parametric().
+    let mut ub = UniversalBuilder::new();
+    let up0 = ub.add_marked_place("up0", UniversalPlace::labeled("UP0"), 1);
+    let ut = ub.add_transition(
+        "ut",
+        unipn::UniversalTransition::labeled("ut").with_data(
+            unipn::TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("v")),
+                rhs: Box::new(Expr::param("missing")),
+            }),
+        ),
+    );
+    ub.add_input(up0, ut, 1);
+    let u_model = ub.build_model();
+    assert!(matches!(
+        u_model.instantiate(&BTreeMap::new()),
+        Err(InstantiationError::MissingParameter { name }) if name == "missing"
+    ));
+
+    let (forgotten, deg) = u_model.forget_parametric();
+    assert_eq!(deg.overall_kind(), ApproximationKind::Incomplete);
+    assert!(!forgotten.profiles.contains(ProfileFlag::Parametric));
+    assert!(HigherOrderNetView::new(&forgotten, HigherOrderConfig::default()).is_ok());
+}

@@ -447,6 +447,35 @@ fn clamping_breaks_an_invariant_the_bound_cannot_prove() {
     assert!(varies(&m.net, init, y), "clamping really does lose a token");
 }
 
+#[test]
+fn universal_model_p_invariant_status_guards_non_uniform_colored_arcs() {
+    use unipn::{ArcDataSpec, ArcDir, Expr, TokenOutputTerm, UniversalArc};
+
+    let mut b = UniversalBuilder::new();
+    let p = b.add_labeled_place("p", "P", 1);
+    let q = b.add_labeled_place("q", "Q", 0);
+    let t = b.add_labeled_transition("t", "t");
+    b.add_input(p, t, 1);
+    // Structural arc.weight = 1, but colored output_terms produces 3 tokens!
+    b.add_arc(
+        q,
+        t,
+        ArcDir::Output,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            output_terms: vec![TokenOutputTerm::unit_multiplicity(Expr::const_int(3))],
+            ..Default::default()
+        }),
+    );
+    let model = b.build_model();
+    let flows = p_semiflows(&model.net, FarkasLimits::default()).unwrap();
+    assert_eq!(flows.len(), 1);
+    assert_eq!(
+        model.p_invariant_status(&flows[0]),
+        InvariantStatus::NonUniformArcInSupport(vec![q])
+    );
+}
+
 fn mutex_net(lock_capacity: Option<usize>) -> (UniversalNet, Marking) {
     let mut b = UniversalBuilder::new();
     let lock_kind = UniversalPlace::labeled("lock")

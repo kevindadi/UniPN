@@ -250,6 +250,11 @@ pub enum InvariantStatus {
     /// Not an invariant in general: these support places are emptied by a
     /// reset arc, which the incidence matrix does not see.
     ResetInSupport(Vec<PlaceId>),
+    /// Not proven on a higher-order model: these support places touch an
+    /// `Input`/`Output` arc carrying an opaque `arc_expr` or structured
+    /// `input_patterns`/`output_terms` whose token count differs from `arc.weight`
+    /// or depends on dynamic/symbolic expressions.
+    NonUniformArcInSupport(Vec<PlaceId>),
     /// These support places have a capacity, some transition produces into
     /// them, and the semiflow does not itself keep them below it — so a
     /// clamping net may drop tokens there. Holds along every run that never
@@ -261,6 +266,10 @@ pub enum InvariantStatus {
 /// Decide whether `semiflow` is an invariant of `net` from `initial`; see the
 /// module docs for the rules. Reset arcs are checked first, since they break
 /// the invariant whatever the capacities.
+///
+/// Note: Layer 0 inspects `arc.weight` only. For [`UniversalModel`](crate::universal::UniversalModel)
+/// instances that may carry colored/dynamic arc terms, call
+/// [`UniversalModel::p_invariant_status`](crate::universal::UniversalModel::p_invariant_status).
 pub fn p_invariant_status<PK: PlaceCapacity, TK, AK, T: PlaceTokens>(
     net: &Net<PK, TK, AK>,
     semiflow: &PSemiflow,

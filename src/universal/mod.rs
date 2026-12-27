@@ -35,7 +35,7 @@ pub use backend::{
 };
 pub use exec_hlpn::{
     BuiltinHigherOrderBackend, DomainOverflowPolicy, FiredMode, HigherOrderConfig,
-    HigherOrderError, HigherOrderNetView, HigherOrderState,
+    HigherOrderDiagnostics, HigherOrderError, HigherOrderNetView, HigherOrderState,
 };
 pub use codec::{
     CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope,

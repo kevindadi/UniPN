@@ -128,6 +128,27 @@ impl Interval {
             UpperBound::Infinity => true,
         }
     }
+
+    /// Whether every point in `other` is contained within `self`.
+    pub fn encloses(self, other: Self) -> bool {
+        let lower_ok = self.lower < other.lower
+            || (self.lower == other.lower && (!self.lower_open || other.lower_open));
+        let upper_ok = match (self.upper, other.upper) {
+            (UpperBound::Infinity, _) => true,
+            (UpperBound::Finite { .. }, UpperBound::Infinity) => false,
+            (
+                UpperBound::Finite {
+                    value: sv,
+                    open: so,
+                },
+                UpperBound::Finite {
+                    value: ov,
+                    open: oo,
+                },
+            ) => ov < sv || (ov == sv && (!so || oo)),
+        };
+        lower_ok && upper_ok
+    }
 }
 
 impl std::fmt::Display for Interval {
