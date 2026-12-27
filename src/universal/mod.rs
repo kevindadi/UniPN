@@ -15,13 +15,21 @@
 //! - token color sorts, colored arc expressions, guards, updates, scope drops,
 //!   havoc sets, and initial variable/token stores (`Color`, `Data`).
 
+pub mod backend;
+pub mod codec;
 pub mod convert;
+pub mod formats;
 pub mod gtspn;
 pub mod hlpn;
 pub mod lpn;
 pub mod profile;
 pub mod semantics;
 
+pub use backend::{
+    BackendResult, BackendTraceStep, BackendVerdict, BuiltinLpnBackend, PnBackend, QuerySpec,
+};
+pub use codec::{CodecError, ExternalCodec, IdMap};
+pub use formats::{LolaCodec, OrisCodec, PnmlCodec, RomeoCodec, TapaalCodec, TinaCodec};
 pub use gtspn::{
     ArcTiming, ClockPolicy, Distribution, DistributionError, TimingSpec, time_interval_to_interval,
 };
