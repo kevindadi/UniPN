@@ -10,12 +10,15 @@ repository = "https://github.com/kevindadi/UniPN"
 default = ["timed"]
 # Dense-time DBM state-class reachability (`analysis::tpn`).
 timed = []
+# Versioned `unipn-model/1` JSON codec (`universal::formats::JsonCodec`).
+json = ["dep:serde_json"]
 
 [package.metadata.docs.rs]
 all-features = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 serde_json = "1"

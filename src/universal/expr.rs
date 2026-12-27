@@ -239,7 +239,7 @@ pub type VarUpdate = BTreeMap<String, Expr>;
 
 /// Three-valued guard evaluation result. `Unknown` is treated as potentially
 /// satisfied (over-approximation).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GuardResult {
     True,
     False,

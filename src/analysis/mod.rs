@@ -49,6 +49,7 @@ pub use temporal::{
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use std::hash::Hash;
 
 use crate::net::{ArcDir, Net, PlaceId, TransitionId};
@@ -152,7 +153,7 @@ where
 }
 
 /// Search strategy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SearchStrategy {
     #[default]
     Bfs,
@@ -160,7 +161,7 @@ pub enum SearchStrategy {
 }
 
 /// Exploration configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisConfig {
     pub strategy: SearchStrategy,
     pub max_states: usize,
@@ -334,7 +335,7 @@ pub fn unfired_transitions<PK, TK, AK, S>(
 }
 
 /// A single firing step in a counterexample trace.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FiringStep {
     pub transition: TransitionId,
     /// Anchoring back to the source (ConcIR sid / source line).
@@ -342,7 +343,7 @@ pub struct FiringStep {
 }
 
 /// The kind of property violation a counterexample demonstrates.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PropertyViolation {
     Deadlock,
     DeadTransition {
@@ -355,7 +356,7 @@ pub enum PropertyViolation {
 }
 
 /// A counterexample: a firing sequence + final state + violation kind.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Counterexample<S> {
     pub kind: PropertyViolation,
     pub trace: Vec<FiringStep>,

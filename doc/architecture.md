@@ -73,8 +73,9 @@ Cross-profile conversions never drop semantics silently. Every projection append
 | `forget_data` / `forget_color` | `OverApprox` | Sound | `Unknown` |
 | Invalid distribution / unsupported arc | `Incomplete` | `Unknown` | `Unknown` |
 
-External tool interoperability lives behind two traits:
-- **`ExternalCodec`**: zero-dependency bidirectional codecs (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`) returning `(model_or_text, IdMap, DegradationReport)`.
+External tool interoperability lives behind two traits and versioned envelopes:
+- **`ExternalCodec`**: zero-dependency bidirectional codecs (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`) plus optional lossless **`JsonCodec`** (`unipn-model/1`, feature `json`) returning `(model_or_text, IdMap, DegradationReport)`.
+- **Validation & report envelopes**: `UniversalModel::validate()` / `validate_all()` enforce ID alignment, marking length, arc endpoints/weights, timing specs, color sorts, and data domains before export or after import. `UnipnReportEnvelope<T>` (`unipn-report/1`) wraps serializable analysis payloads while keeping domain-specific formats (such as SARIF 2.1.0) in downstream callers.
 - **`PnBackend`**: uniform verification contract (`BuiltinLpnBackend` included) returning `BackendVerdict`, `BackendTraceStep` witness steps, and `DegradationReport`. Callers resolve witness IDs through `IdMap` back to their own source spans.
 
 ### Layer 3 — `src/analysis/` (Net-Agnostic Engines)

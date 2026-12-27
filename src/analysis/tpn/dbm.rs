@@ -13,12 +13,14 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// A single difference bound: `x_i − x_j ≤ value` or `x_i − x_j < value`, or
 /// `+∞` for "no constraint".
 ///
 /// The ordering is the DBM's "tighter is smaller": `+∞` is the loosest, and at
 /// equal `value` a strict bound is tighter than a non-strict one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Bound {
     Finite { value: i64, strict: bool },
     Infinity,

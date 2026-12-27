@@ -109,6 +109,8 @@ pub fn xml_unescape(input: &str) -> Result<String, String> {
     Ok(out)
 }
 
+const MAX_XML_DEPTH: usize = 256;
+
 /// Parse an XML document into its top-level element nodes.
 pub fn parse_xml(input: &str) -> Result<Vec<XmlNode>, String> {
     let mut parser = Parser { input, pos: 0 };
@@ -117,7 +119,7 @@ pub fn parse_xml(input: &str) -> Result<Vec<XmlNode>, String> {
         if parser.starts_with("</") {
             return Err("unexpected closing XML tag at root".to_string());
         }
-        roots.push(parser.parse_element()?);
+        roots.push(parser.parse_element(0)?);
     }
     if roots.is_empty() {
         return Err("XML input contains no root element".to_string());
@@ -251,7 +253,12 @@ impl<'a> Parser<'a> {
         xml_unescape(raw)
     }
 
-    fn parse_element(&mut self) -> Result<XmlNode, String> {
+    fn parse_element(&mut self, depth: usize) -> Result<XmlNode, String> {
+        if depth >= MAX_XML_DEPTH {
+            return Err(format!(
+                "XML nesting exceeds maximum depth ({MAX_XML_DEPTH})"
+            ));
+        }
         if !self.starts_with("<") {
             return Err("expected '<' starting XML element".to_string());
         }
@@ -335,7 +342,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.starts_with("<") {
-                node.children.push(self.parse_element()?);
+                node.children.push(self.parse_element(depth + 1)?);
                 continue;
             }
             let next_lt = self.rest().find('<').unwrap_or(self.rest().len());

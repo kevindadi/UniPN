@@ -93,15 +93,19 @@ doc/
 ## 6. Feature Flags and Contributor Verification
 
 - `default = ["timed"]`: enables `analysis::tpn` DBM state-class reachability.
-- `--no-default-features`: compiles discrete-only core, codecs, and analyses.
+- `json`: enables `universal::formats::JsonCodec` (`unipn-model/1`) backed by optional `serde_json`.
+- `--no-default-features`: compiles discrete-only core, codecs, and analyses with `serde` as the sole runtime dependency.
+- `UniversalModel::validate()` / `validate_all()`: validates ID alignment, marking length, arc endpoints/weights, timing specs, color sorts, and data domains.
 - Pure-English policy: all source files, comments, rustdocs, docs, tests, commits, and PR bodies must stay in English (no CJK characters).
-- Zero extra runtime dependencies: keep `[dependencies]` strictly limited to `serde`.
+- Zero extra default runtime dependencies: keep default `[dependencies]` strictly limited to `serde` (`serde_json` is optional behind `json`).
 
 Run before opening a PR:
 
 ```bash
 cargo test
 cargo test --no-default-features
-cargo clippy --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo test --all-features
+cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```

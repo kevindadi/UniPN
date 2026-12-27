@@ -6,6 +6,8 @@
 //! single-server case (instance index always 0) and the multi-server case
 //! (Part 5) share one data structure.
 
+use serde::{Deserialize, Serialize};
+
 use crate::net::{Marking, TransitionId};
 use crate::universal::interval::{Interval, UpperBound};
 
@@ -16,7 +18,7 @@ use super::dbm::{Bound, Dbm};
 /// The instance index is 0 under single-server semantics and the age rank
 /// (0 = oldest) under multi-server semantics. Ordering is by `(transition,
 /// instance)`, which is the canonical column order of a class's DBM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InstanceKey {
     pub transition: TransitionId,
     pub instance: usize,

@@ -43,6 +43,8 @@ pub use net::{
     PlaceCapacity, PlaceClass, PlaceId, PlaceRole, State, Transition, TransitionId, TransitionRole,
     canonical,
 };
+#[cfg(feature = "json")]
+pub use universal::JsonCodec;
 pub use universal::{
     ApproximationKind, ArcDataSpec, ArcTiming, BackendResult, BackendTraceStep, BackendVerdict,
     BoolExpr, BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CmpOp, CodecError, ColorSort,
@@ -50,6 +52,7 @@ pub use universal::{
     DistributionError, Expr, ExternalCodec, ExternalFormatHint, GuardResult, IdMap, Interval,
     IntervalError, LolaCodec, Op, OrisCodec, PlaceRoleTag, PnBackend, PnmlCodec, PriorityView,
     ProfileFlag, QuerySpec, RomeoCodec, TapaalCodec, TinaCodec, TimingSpec, TransitionDataSpec,
-    TransitionRoleFlags, UnipnProfile, UniversalArc, UniversalBuilder, UniversalModel,
-    UniversalNet, UniversalPlace, UniversalTransition, UpperBound, Val, VarUpdate,
+    TransitionRoleFlags, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope, UnipnProfile,
+    UnipnReportEnvelope, UniversalArc, UniversalBuilder, UniversalModel, UniversalNet,
+    UniversalPlace, UniversalTransition, UpperBound, Val, ValidationError, VarUpdate,
 };
