@@ -13,21 +13,22 @@
 use crate::net::{ArcDir, Marking, Net, PlaceId, State, TransitionId};
 
 /// A net and its initial marking under construction, plus a frontend-specific
-/// `extra` payload (`()` when the marking is the whole initial state).
+/// `extra` payload (`()` when the marking is the whole initial state) and
+/// generic per-place token slot `T` (defaults to `usize`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct NetBuilder<PK = (), TK = (), AK = (), E = ()> {
+pub struct NetBuilder<PK = (), TK = (), AK = (), E = (), T = usize> {
     net: Net<PK, TK, AK>,
-    marking: Vec<usize>,
+    marking: Vec<T>,
     extra: E,
 }
 
-impl<PK, TK, AK, E: Default> Default for NetBuilder<PK, TK, AK, E> {
+impl<PK, TK, AK, E: Default, T> Default for NetBuilder<PK, TK, AK, E, T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<PK, TK, AK, E: Default> NetBuilder<PK, TK, AK, E> {
+impl<PK, TK, AK, E: Default, T> NetBuilder<PK, TK, AK, E, T> {
     pub fn new() -> Self {
         Self {
             net: Net::new(),
@@ -37,24 +38,26 @@ impl<PK, TK, AK, E: Default> NetBuilder<PK, TK, AK, E> {
     }
 }
 
-impl<PK, TK, AK, E> NetBuilder<PK, TK, AK, E> {
+impl<PK, TK, AK, E, T: Default> NetBuilder<PK, TK, AK, E, T> {
     /// Add an empty place. Keeps the marking aligned with the place ids, which
     /// is the one invariant this type exists to maintain.
     pub fn add_place(&mut self, name: impl Into<String>, kind: PK) -> PlaceId {
         let id = self.net.add_place(name, kind);
-        self.marking.push(0);
+        self.marking.push(T::default());
         id
     }
+}
 
-    /// Add a place already holding `tokens`.
-    pub fn add_marked_place(
+impl<PK, TK, AK, E, T> NetBuilder<PK, TK, AK, E, T> {
+    /// Add a place initialized with an explicit token slot `tokens`.
+    pub fn add_place_with_tokens(
         &mut self,
         name: impl Into<String>,
         kind: PK,
-        tokens: usize,
+        tokens: T,
     ) -> PlaceId {
-        let id = self.add_place(name, kind);
-        self.marking[id.index()] = tokens;
+        let id = self.net.add_place(name, kind);
+        self.marking.push(tokens);
         id
     }
 
@@ -73,13 +76,19 @@ impl<PK, TK, AK, E> NetBuilder<PK, TK, AK, E> {
         self.net.add_arc(place, transition, direction, weight, kind);
     }
 
-    pub fn set_initial_tokens(&mut self, place: PlaceId, tokens: usize) {
+    pub fn set_initial_slot(&mut self, place: PlaceId, tokens: T) -> bool {
         if let Some(slot) = self.marking.get_mut(place.index()) {
             *slot = tokens;
+            true
+        } else {
+            false
         }
     }
 
-    pub fn initial_marking(&self) -> Marking {
+    pub fn initial_slots(&self) -> Marking<T>
+    where
+        T: Clone,
+    {
         Marking::new(self.marking.clone())
     }
 
@@ -124,16 +133,40 @@ impl<PK, TK, AK, E> NetBuilder<PK, TK, AK, E> {
     }
 
     /// The finished net, its initial marking, and the accumulated extra.
-    ///
-    /// Each frontend's own `build` wraps this into the shape it promises —
-    /// `(PtNet, Marking)` or `(CvnNet, CvnState)`.
-    pub fn into_parts(self) -> (Net<PK, TK, AK>, Marking, E) {
+    pub fn into_parts(self) -> (Net<PK, TK, AK>, Marking<T>, E) {
         (self.net, Marking::new(self.marking), self.extra)
     }
 
     /// The finished net and its initial [`State`].
-    pub fn into_net_and_state(self) -> (Net<PK, TK, AK>, State<E>) {
+    pub fn into_net_and_state(self) -> (Net<PK, TK, AK>, State<E, T>) {
         let (net, marking, extra) = self.into_parts();
         (net, State::new(marking, extra))
+    }
+
+    /// Alias for [`into_net_and_state`](NetBuilder::into_net_and_state).
+    pub fn build(self) -> (Net<PK, TK, AK>, State<E, T>) {
+        self.into_net_and_state()
+    }
+}
+
+impl<PK, TK, AK, E> NetBuilder<PK, TK, AK, E, usize> {
+    /// Add a place already holding `tokens` discrete tokens.
+    pub fn add_marked_place(
+        &mut self,
+        name: impl Into<String>,
+        kind: PK,
+        tokens: usize,
+    ) -> PlaceId {
+        self.add_place_with_tokens(name, kind, tokens)
+    }
+
+    /// Overwrite the initial token count of `place`.
+    pub fn set_initial_tokens(&mut self, place: PlaceId, tokens: usize) {
+        let _ = self.set_initial_slot(place, tokens);
+    }
+
+    /// Return a copy of the initial count marking.
+    pub fn initial_marking(&self) -> Marking<usize> {
+        self.initial_slots()
     }
 }

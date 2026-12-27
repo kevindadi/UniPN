@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::ReachabilityGraph;
+use crate::analysis::{ActionTransition, ReachabilityGraph};
 
 use super::ast::{FairnessConstraint, LassoTrace, LtlFormula, TemporalCheckResult};
 use super::explain::explain_ltl;
@@ -85,8 +85,8 @@ pub fn check_ltl_graph<A>(
 /// Convenience wrapper checking an LTL formula over a [`ReachabilityGraph`].
 ///
 /// Edge tags in any returned [`LassoTrace`] are `TransitionId::index()`.
-pub fn check_ltl<S, A>(
-    graph: &ReachabilityGraph<S>,
+pub fn check_ltl<S, Act: ActionTransition, A>(
+    graph: &ReachabilityGraph<S, Act>,
     formula: &LtlFormula<A>,
     fairness: &[FairnessConstraint<A>],
     eval_atom: impl Fn(&S, &A) -> bool,
@@ -95,7 +95,7 @@ pub fn check_ltl<S, A>(
     let edges: Vec<(usize, usize, usize)> = graph
         .edges
         .iter()
-        .map(|&(src, dst, t)| (src, dst, t.index()))
+        .map(|(src, dst, a)| (*src, *dst, a.transition_id().index()))
         .collect();
     check_ltl_graph(
         graph.states.len(),

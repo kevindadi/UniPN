@@ -22,7 +22,7 @@ use std::hash::Hash;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::ReachabilityGraph;
+use crate::analysis::{ActionTransition, ReachabilityGraph};
 use crate::net::TransitionId;
 
 /// Counterexample demonstrating why an implementation fails weak simulation
@@ -311,25 +311,33 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
 ///
 /// Edge tags in witnesses are `TransitionId::index()`.
 #[allow(clippy::too_many_arguments)]
-pub fn check_net_refinement<S1, S2, L: Clone + Eq + Hash>(
-    impl_graph: &ReachabilityGraph<S1>,
-    spec_graph: &ReachabilityGraph<S2>,
+pub fn check_net_refinement<S1, A1, S2, A2, L>(
+    impl_graph: &ReachabilityGraph<S1, A1>,
+    spec_graph: &ReachabilityGraph<S2, A2>,
     impl_label: impl Fn(TransitionId) -> Option<L>,
     spec_label: impl Fn(TransitionId) -> Option<L>,
     impl_deadlock: impl Fn(&S1) -> bool,
     spec_deadlock: impl Fn(&S2) -> bool,
     impl_holds_lock: impl Fn(&S1) -> bool,
     spec_holds_lock: impl Fn(&S2) -> bool,
-) -> StutteringResult<L> {
+) -> StutteringResult<L>
+where
+    A1: ActionTransition,
+    A2: ActionTransition,
+    L: Clone + Eq + Hash,
+{
     let impl_edges: Vec<(usize, usize, Option<L>, usize)> = impl_graph
         .edges
         .iter()
-        .map(|&(src, dst, t)| (src, dst, impl_label(t), t.index()))
+        .map(|(src, dst, a)| {
+            let t = a.transition_id();
+            (*src, *dst, impl_label(t), t.index())
+        })
         .collect();
     let spec_edges: Vec<(usize, usize, Option<L>)> = spec_graph
         .edges
         .iter()
-        .map(|&(src, dst, t)| (src, dst, spec_label(t)))
+        .map(|(src, dst, a)| (*src, *dst, spec_label(a.transition_id())))
         .collect();
 
     let spec_has_lock_tau_cycle = has_reachable_lock_tau_cycle(

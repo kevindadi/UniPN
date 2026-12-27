@@ -29,19 +29,19 @@ pub mod net;
 pub mod universal;
 
 pub use analysis::{
-    AmpleSelection, AnalysisConfig, BugKind, Counterexample, CtlFormula, DivergenceWitness,
-    FairnessConstraint, FiringStep, LassoTrace, LtlFormula, NetLike, ObligationReport,
-    ObligationStateView, ObligationViolation, PorActionSig, PorGraph, PorSystem, PropertyViolation,
-    ReachabilityGraph, SearchStrategy, Semantics, StutteringResult, StutteringWitness,
-    TemporalCheckResult, check_ctl, check_ctl_graph, check_ltl, check_ltl_graph,
-    check_net_refinement, check_obligations_graph, check_stuttering_refinement, conflict_sets,
-    explain_ctl, explain_ltl, explore, explore_por, find_deadlocks, select_ample_indices,
-    unfired_transitions,
+    ActionTransition, AmpleSelection, AnalysisConfig, BugKind, Counterexample, CtlFormula,
+    DivergenceWitness, FairnessConstraint, FiringStep, LassoTrace, LtlFormula, NetLike,
+    ObligationReport, ObligationStateView, ObligationViolation, PorActionSig, PorGraph, PorSystem,
+    PropertyViolation, ReachabilityGraph, SearchStrategy, Semantics, StutteringResult,
+    StutteringWitness, TemporalCheckResult, TransitionSystem, check_ctl, check_ctl_graph,
+    check_ltl, check_ltl_graph, check_net_refinement, check_obligations_graph,
+    check_stuttering_refinement, conflict_sets, explain_ctl, explain_ltl, explore, explore_por,
+    explore_ts, find_deadlocks, select_ample_indices, unfired_transitions,
 };
 pub use net::{
     Arc, ArcDir, ControlSub, Incidence, IncidenceMatrix, Labeled, Marking, Net, NetBuilder, Place,
-    PlaceCapacity, PlaceClass, PlaceId, PlaceRole, State, Transition, TransitionId, TransitionRole,
-    canonical,
+    PlaceCapacity, PlaceClass, PlaceId, PlaceRole, PlaceTokens, State, TokenBag, Transition,
+    TransitionId, TransitionRole, canonical,
 };
 #[cfg(feature = "json")]
 pub use universal::JsonCodec;

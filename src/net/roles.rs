@@ -11,7 +11,7 @@
 //! deadlocks, so `TimedPlaceKind` implements neither trait; a bound is only
 //! paid where it is used.
 
-use crate::net::{ArcDir, Marking, Net, PlaceId};
+use crate::net::{ArcDir, Marking, Net, PlaceId, PlaceTokens};
 
 /// A place kind that separates shared resources from control-flow points and
 /// knows where a thread may legitimately come to rest.
@@ -121,9 +121,9 @@ impl<PK: PlaceRole, TK, AK> Net<PK, TK, AK> {
     /// A resource token is not evidence of anything — an unlocked mutex sits on
     /// its own resource place — and a token on a thread end is a thread that
     /// finished.
-    pub fn blocked_places(&self, marking: &Marking) -> Vec<PlaceId> {
+    pub fn blocked_places<T: PlaceTokens>(&self, marking: &Marking<T>) -> Vec<PlaceId> {
         marking
-            .iter_nonzero()
+            .iter_populated()
             .map(|(place, _)| place)
             .filter(|&place| !self.is_resource(place) && !self.is_terminal(place))
             .collect()
@@ -134,9 +134,9 @@ impl<PK: PlaceRole, TK, AK> Net<PK, TK, AK> {
     /// Being blocked is not enough: a run where every thread reached its end and
     /// gave every lock back also has no enabled transition, and that is a normal
     /// termination.
-    pub fn is_deadlock(&self, marking: &Marking) -> bool {
+    pub fn is_deadlock<T: PlaceTokens>(&self, marking: &Marking<T>) -> bool {
         marking
-            .iter_nonzero()
+            .iter_populated()
             .any(|(place, _)| !self.is_resource(place) && !self.is_terminal(place))
     }
 }

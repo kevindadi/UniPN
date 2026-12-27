@@ -33,6 +33,7 @@ pub mod incidence;
 pub mod labels;
 pub mod places;
 pub mod roles;
+pub mod token;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,7 @@ pub use incidence::{Incidence, IncidenceMatrix};
 pub use labels::{Labeled, canonical};
 pub use places::{ControlSub, PlaceClass};
 pub use roles::{PlaceRole, TransitionRole};
+pub use token::{PlaceTokens, TokenBag};
 
 /// A place node: fixed `id` + `name`, plus a domain-specific `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -398,13 +400,14 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
     }
 }
 
-/// A dense marking: index = place id, value = token count (`usize`).
+/// A dense marking indexed by [`PlaceId`], generic over the per-place token
+/// representation `T` (defaults to ordinary `usize` token counts).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
-pub struct Marking(pub Vec<usize>);
+pub struct Marking<T = usize>(pub Vec<T>);
 
-impl Marking {
-    pub fn new(counts: Vec<usize>) -> Self {
-        Self(counts)
+impl<T> Marking<T> {
+    pub fn new(slots: Vec<T>) -> Self {
+        Self(slots)
     }
 
     pub fn len(&self) -> usize {
@@ -415,16 +418,52 @@ impl Marking {
         self.0.is_empty()
     }
 
+    pub fn get(&self, place: PlaceId) -> Option<&T> {
+        self.0.get(place.index())
+    }
+
+    pub fn get_mut(&mut self, place: PlaceId) -> Option<&mut T> {
+        self.0.get_mut(place.index())
+    }
+
+    pub fn set_slot(&mut self, place: PlaceId, value: T) -> bool {
+        let Some(slot) = self.0.get_mut(place.index()) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    pub fn iter_slots(&self) -> impl Iterator<Item = (PlaceId, &T)> + '_ {
+        self.0.iter().enumerate().map(|(i, slot)| (PlaceId(i), slot))
+    }
+}
+
+impl<T: PlaceTokens> Marking<T> {
+    /// Iterate over all places whose token container is non-empty.
+    pub fn iter_populated(&self) -> impl Iterator<Item = (PlaceId, &T)> + '_ {
+        self.iter_slots()
+            .filter(|(_, slot)| !slot.is_empty_place())
+    }
+
+    /// Project every place to its discrete token count (`None` if any place is symbolic).
+    pub fn to_count_marking(&self) -> Option<Marking<usize>> {
+        let counts = self
+            .0
+            .iter()
+            .map(PlaceTokens::token_count)
+            .collect::<Option<Vec<usize>>>()?;
+        Some(Marking::new(counts))
+    }
+}
+
+impl Marking<usize> {
     pub fn tokens(&self, place: PlaceId) -> usize {
         self.0.get(place.index()).copied().unwrap_or(0)
     }
 
     pub fn set(&mut self, place: PlaceId, count: usize) -> bool {
-        let Some(slot) = self.0.get_mut(place.index()) else {
-            return false;
-        };
-        *slot = count;
-        true
+        self.set_slot(place, count)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (PlaceId, usize)> + '_ {
@@ -436,46 +475,46 @@ impl Marking {
     }
 }
 
-/// A runtime state: the common marking plus a per-net `extra` payload (variable
-/// store for CVN, clock zone for timed nets, `()` for plain P/T).
+/// A runtime state: the generic marking plus a per-net `extra` payload
+/// (variable store for DPN/CPN, clock zone for timed nets, `()` for plain P/T).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub struct State<E = ()> {
-    pub marking: Marking,
+pub struct State<E = (), T = usize> {
+    pub marking: Marking<T>,
     pub extra: E,
 }
 
-impl<E> State<E> {
-    pub fn new(marking: Marking, extra: E) -> Self {
+impl<E, T> State<E, T> {
+    pub fn new(marking: Marking<T>, extra: E) -> Self {
         Self { marking, extra }
     }
 }
 
-/// Lets an analysis that only reads token counts accept any state shape —
-/// a bare [`Marking`] (P/T, labeled nets) or a [`State`] (CVN, timed).
-impl AsRef<Marking> for Marking {
-    fn as_ref(&self) -> &Marking {
+/// Lets an analysis that reads markings accept any state shape — a bare
+/// [`Marking<T>`] or a [`State<E, T>`].
+impl<T> AsRef<Marking<T>> for Marking<T> {
+    fn as_ref(&self) -> &Marking<T> {
         self
     }
 }
 
-impl<E> AsRef<Marking> for State<E> {
-    fn as_ref(&self) -> &Marking {
+impl<E, T> AsRef<Marking<T>> for State<E, T> {
+    fn as_ref(&self) -> &Marking<T> {
         &self.marking
     }
 }
 
-impl std::ops::Index<usize> for Marking {
-    type Output = usize;
+impl<T> std::ops::Index<usize> for Marking<T> {
+    type Output = T;
 
-    fn index(&self, index: usize) -> &usize {
+    fn index(&self, index: usize) -> &T {
         &self.0[index]
     }
 }
 
-impl std::ops::Index<PlaceId> for Marking {
-    type Output = usize;
+impl<T> std::ops::Index<PlaceId> for Marking<T> {
+    type Output = T;
 
-    fn index(&self, place: PlaceId) -> &usize {
+    fn index(&self, place: PlaceId) -> &T {
         &self.0[place.index()]
     }
 }
