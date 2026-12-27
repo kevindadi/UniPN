@@ -41,10 +41,10 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, explore};
 use crate::net::{Marking, TransitionId};
 use crate::universal::UniversalNet;
-use crate::universal::interval::{Interval, UpperBound};
+use crate::universal::interval::Interval;
 
-use super::dbm::{Bound, Dbm, Overflow};
-use super::state_class::{InstanceKey, StateClass};
+use super::dbm::Overflow;
+use super::state_class::{FiringDomain, InstanceKey, StateClass};
 
 /// Which marking the "newly enabled" test is measured against.
 ///
@@ -212,32 +212,14 @@ impl<'a> StateClassSpace<'a> {
     /// interval.
     pub fn initial_class(&self, marking: &Marking) -> Result<StateClass, Overflow> {
         let vars = self.enabled_instances(marking);
-        let mut zone = Dbm::new(1 + vars.len());
-        for (i, key) in vars.iter().enumerate() {
-            let interval = self.interval_of(key.transition);
-            let col = i + 1;
-            zone.set(col, 0, upper_bound(interval)?);
-            zone.set(0, col, lower_bound(interval)?);
-        }
-        zone.normalize()?;
-        Ok(StateClass::new(marking.clone(), zone, vars))
+        let domain = FiringDomain::initial(vars, |key| self.interval_of(key.transition))?;
+        Ok(StateClass::new(marking.clone(), domain))
     }
 
     /// Whether `key` can fire from `class`: the firing domain intersected with
     /// `θ_key ≤ θ_u` for every other enabled instance `u` is non-empty.
     fn is_firable(&self, class: &StateClass, key: InstanceKey) -> bool {
-        let Some(fired_col) = class.column_of(key) else {
-            return false;
-        };
-        let mut zone = class.zone.clone();
-        for (col, _) in class.vars.iter().enumerate() {
-            let u_col = col + 1;
-            if u_col == fired_col {
-                continue;
-            }
-            zone.set(fired_col, u_col, Bound::le(0));
-        }
-        zone.normalize().is_ok() && !zone.has_negative_diagonal()
+        class.domain.is_firable(&key)
     }
 
     /// The number of instances of `u` that survive firing `t_f`, under the
@@ -254,7 +236,12 @@ impl<'a> StateClassSpace<'a> {
         if u == t_f {
             return None;
         }
-        let deg_old = class.vars.iter().filter(|k| k.transition == u).count();
+        let deg_old = class
+            .domain
+            .vars
+            .iter()
+            .filter(|k| k.transition == u)
+            .count();
         if deg_old == 0 {
             return Some(0);
         }
@@ -296,21 +283,8 @@ impl<'a> StateClassSpace<'a> {
     /// Fire instance `key` from `class`, returning the successor class, or
     /// `None` if `key` is not firable (or arithmetic overflows).
     fn fire_instance(&self, class: &StateClass, key: InstanceKey) -> Option<StateClass> {
-        let fired_col = class.column_of(key)?;
-
         // Step 1: the firing domain D_f = D ∧ { θ_key ≤ θ_u : u ≠ key }.
-        let mut d_f = class.zone.clone();
-        for (col, _) in class.vars.iter().enumerate() {
-            let u_col = col + 1;
-            if u_col == fired_col {
-                continue;
-            }
-            d_f.set(fired_col, u_col, Bound::le(0));
-        }
-        d_f.normalize().ok()?;
-        if d_f.has_negative_diagonal() {
-            return None;
-        }
+        let (fired_col, d_f) = class.domain.firable_zone(&key)?;
 
         // Step 2: the discrete token shuffle.
         let marking = NetLike::fire(self.net, &class.marking, key.transition)?;
@@ -321,11 +295,16 @@ impl<'a> StateClassSpace<'a> {
             Servers::Single => DisablingPolicy::OldestFirst,
         };
         let mut new_vars: Vec<InstanceKey> = Vec::new();
-        // `Some(old_key)` for a persistent instance, `None` for a fresh one.
-        let mut origins: Vec<Option<InstanceKey>> = Vec::new();
+        // `Some(old_col)` for a persistent instance, `None` for a fresh one.
+        let mut origins: Vec<Option<usize>> = Vec::new();
 
         for u in self.net.transition_ids() {
-            let deg_old = class.vars.iter().filter(|k| k.transition == u).count();
+            let deg_old = class
+                .domain
+                .vars
+                .iter()
+                .filter(|k| k.transition == u)
+                .count();
             let deg_new = match self.semantics.servers {
                 Servers::Single => {
                     if self.net.structurally_enabled(&marking, u) {
@@ -340,6 +319,7 @@ impl<'a> StateClassSpace<'a> {
                 // The fired instance is removed (and reset if re-enabled);
                 // every other old instance survives.
                 class
+                    .domain
                     .vars
                     .iter()
                     .filter(|k| k.transition == u && *k != &key)
@@ -351,6 +331,7 @@ impl<'a> StateClassSpace<'a> {
                     .unwrap_or(deg_old)
                     .min(deg_old);
                 let old: Vec<InstanceKey> = class
+                    .domain
                     .vars
                     .iter()
                     .filter(|k| k.transition == u)
@@ -367,11 +348,12 @@ impl<'a> StateClassSpace<'a> {
             let kept = survivors.len();
             let fresh_count = deg_new - kept;
             for (j, old_key) in survivors.into_iter().enumerate() {
+                let old_col = class.domain.column_of(&old_key)?;
                 new_vars.push(InstanceKey {
                     transition: u,
                     instance: j,
                 });
-                origins.push(Some(old_key));
+                origins.push(Some(old_col));
             }
             for j in 0..fresh_count {
                 new_vars.push(InstanceKey {
@@ -383,38 +365,10 @@ impl<'a> StateClassSpace<'a> {
         }
 
         // Step 4: the successor zone.
-        let mut zone = Dbm::new(1 + new_vars.len());
-        for (i, &u) in new_vars.iter().enumerate() {
-            let new_col = i + 1;
-            match origins[i] {
-                Some(old_key) => {
-                    // θ'_u = θ_u − θ_key: differences between persistent
-                    // instances are preserved, and the bounds relative to the
-                    // reference become the bounds relative to θ_key.
-                    let old_col = class.column_of(old_key)?;
-                    zone.set(new_col, 0, d_f.get(old_col, fired_col));
-                    zone.set(0, new_col, d_f.get(fired_col, old_col));
-                    for (j, _) in new_vars.iter().enumerate() {
-                        let new_col2 = j + 1;
-                        if let Some(old_key2) = origins[j] {
-                            let old_col2 = class.column_of(old_key2)?;
-                            zone.set(new_col, new_col2, d_f.get(old_col, old_col2));
-                        }
-                    }
-                }
-                None => {
-                    // Newly enabled: the static interval, open/closed preserved.
-                    let interval = self.interval_of(u.transition);
-                    zone.set(new_col, 0, upper_bound(interval).ok()?);
-                    zone.set(0, new_col, lower_bound(interval).ok()?);
-                }
-            }
-        }
-        zone.normalize().ok()?;
-        if zone.has_negative_diagonal() {
-            return None;
-        }
-        Some(StateClass::new(marking, zone, new_vars))
+        let domain = FiringDomain::advance(&d_f, fired_col, new_vars, &origins, |u| {
+            self.interval_of(u.transition)
+        })?;
+        Some(StateClass::new(marking, domain))
     }
 }
 
@@ -467,25 +421,4 @@ pub fn state_class_graph(
     let space = StateClassSpace::new(net, semantics);
     let initial_class = space.initial_class(&initial)?;
     Ok(explore(&space, initial_class, config))
-}
-
-/// The DBM upper bound of an interval: `θ ≤ value` (or `< value`), or `+∞`.
-fn upper_bound(interval: Interval) -> Result<Bound, Overflow> {
-    match interval.upper {
-        UpperBound::Finite { value, open } => Ok(Bound::Finite {
-            value: i64::try_from(value).map_err(|_| Overflow)?,
-            strict: open,
-        }),
-        UpperBound::Infinity => Ok(Bound::Infinity),
-    }
-}
-
-/// The DBM lower bound of an interval: `θ ≥ lower` (or `> lower`), encoded as
-/// `x_0 − θ ≤ −lower`.
-fn lower_bound(interval: Interval) -> Result<Bound, Overflow> {
-    let value = i64::try_from(interval.lower).map_err(|_| Overflow)?;
-    Ok(Bound::Finite {
-        value: -value,
-        strict: interval.lower_open,
-    })
 }

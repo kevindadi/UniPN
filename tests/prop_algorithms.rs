@@ -503,5 +503,84 @@ mod timed_props {
                 prop_assert_eq!(scg_dead, disc_dead);
             }
         }
+
+        #[test]
+        fn timed_higher_order_matches_state_class_graph(
+            np in 2usize..=4,
+            nt in 2usize..=4,
+            init_toks in prop::collection::vec(0usize..=2, 4),
+            intervals in prop::collection::vec((0u64..=3, 0u64..=3, any::<bool>()), 4),
+            edges in prop::collection::vec((0usize..4, 0usize..4, 0u8..4), 1..=8),
+        ) {
+            let mut b = unipn::UniversalBuilder::new();
+            let mut places = Vec::with_capacity(np);
+            for &tok in init_toks.iter().take(np) {
+                places.push(b.add_labeled_place(
+                    format!("p{}", places.len()),
+                    format!("P{}", places.len()),
+                    tok,
+                ));
+            }
+            let mut trs = Vec::with_capacity(nt);
+            for (i, &(lo, span, unbounded)) in intervals.iter().take(nt).enumerate() {
+                let iv = if unbounded {
+                    unipn::Interval::unbounded(lo)
+                } else {
+                    unipn::Interval::closed(lo, lo + span)
+                };
+                trs.push(b.add_timed_transition(
+                    format!("t{i}"),
+                    format!("T{i}"),
+                    unipn::TimingSpec::interval(iv),
+                ));
+            }
+            for (p_idx, t_idx, kind) in edges {
+                let p = places[p_idx % np];
+                let t = trs[t_idx % nt];
+                match kind {
+                    0 => b.add_input(p, t, 1),
+                    1 => b.add_output(t, p, 1),
+                    2 => b.add_read(p, t, 1),
+                    _ => b.add_inhibitor(p, t, 1),
+                }
+            }
+            let model = b.build_model();
+            let cfg = AnalysisConfig {
+                max_states: 128,
+                ..AnalysisConfig::default()
+            };
+            let init = model.initial_count_marking().unwrap();
+
+            for newly_enabled in [NewlyEnabled::Atomic, NewlyEnabled::Intermediate] {
+                let sem = TpnSemantics {
+                    newly_enabled,
+                    servers: Servers::Single,
+                };
+                let Ok(scg) = state_class_graph(&model.net, init.clone(), sem, &cfg) else {
+                    continue;
+                };
+                if scg.truncated {
+                    continue;
+                }
+                let ho = model
+                    .explore_timed_higher_order(
+                        &cfg,
+                        unipn::HigherOrderConfig::default(),
+                        newly_enabled,
+                    )
+                    .expect("timed higher-order exploration must succeed on timed LPN");
+                if ho.truncated {
+                    continue;
+                }
+                let scg_markings: BTreeSet<Marking> =
+                    scg.states.iter().map(|c| c.marking.clone()).collect();
+                let ho_markings: BTreeSet<Marking> =
+                    ho.states.iter().map(|c| c.state.count_marking()).collect();
+                let scg_dead = !find_deadlocks(&scg, |c| model.net.is_deadlock(&c.marking)).is_empty();
+                let ho_dead = !find_deadlocks(&ho, |c| model.net.is_deadlock(&c.state.marking)).is_empty();
+                prop_assert_eq!(ho_markings, scg_markings);
+                prop_assert_eq!(ho_dead, scg_dead);
+            }
+        }
     }
 }

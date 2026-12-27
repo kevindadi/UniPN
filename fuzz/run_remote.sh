@@ -65,7 +65,7 @@ TMP_TAR=$(mktemp "${TMPDIR:-/tmp}/unipn-fuzz-XXXXXX.tar.gz")
 trap 'rm -f "$TMP_TAR"' EXIT INT TERM
 
 echo "[remote-fuzz] Packing UniPN sources from $REPO_ROOT ..."
-tar -czf "$TMP_TAR" -C "$REPO_ROOT" Cargo.toml src tests fuzz/Cargo.toml fuzz/fuzz_targets
+tar -czf "$TMP_TAR" -C "$REPO_ROOT" Cargo.toml src tests examples fuzz/Cargo.toml fuzz/fuzz_targets
 
 echo "[remote-fuzz] Preparing $REMOTE:$REMOTE_DIR ..."
 RESOLVED_DIR=$(ssh -T -o BatchMode=yes "$REMOTE" sh <<EOF
@@ -91,7 +91,7 @@ if [ '$NO_CARGO_PROXY' = '1' ]; then
 fi
 
 cd '$RESOLVED_DIR'
-rm -rf src tests fuzz/fuzz_targets
+rm -rf src tests examples fuzz/fuzz_targets
 tar -xzf .sync.tar.gz
 rm -f .sync.tar.gz
 

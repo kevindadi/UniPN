@@ -31,10 +31,14 @@
 pub mod dbm;
 pub mod reachability;
 pub mod state_class;
+pub mod timed_higher_order;
 
 pub use dbm::{Bound, Dbm, Overflow};
 pub use reachability::{
     DisablingPolicy, FiringPolicy, MultiServerConfig, NewlyEnabled, Servers, StateClassSpace,
     TpnSemantics, state_class_graph,
 };
-pub use state_class::{InstanceKey, StateClass};
+pub use state_class::{InstanceKey, StateClass, TimedStateClass};
+pub use timed_higher_order::{
+    HigherOrderStateClass, TimedHigherOrderError, TimedHigherOrderSpace, timed_higher_order_graph,
+};

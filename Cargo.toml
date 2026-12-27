@@ -29,5 +29,9 @@ name = "timed_lpn"
 required-features = ["timed"]
 
 [[example]]
+name = "timed_dpn_cpn"
+required-features = ["timed"]
+
+[[example]]
 name = "interchange_json_and_codecs"
 required-features = ["json"]

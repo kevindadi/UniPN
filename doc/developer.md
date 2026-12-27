@@ -61,11 +61,20 @@ Always inspect the returned `DegradationReport` before treating a solver answer 
   let (timed, deg) = model.to_timed_skeleton();
   let scg = unipn::analysis::tpn::state_class_graph(
       &timed.net,
-      timed.initial,
+      timed.initial_count_marking().unwrap(),
       unipn::analysis::tpn::TpnSemantics::default(),
       &unipn::AnalysisConfig::default(),
   )?;
   ```
+- **Joint dense-time + higher-order SCG** (`timed` feature, `Time + Data/Color` with binding-level `FiredMode` clocks):
+  ```rust
+  let joint = model.explore_timed_higher_order(
+      &unipn::AnalysisConfig::default(),
+      unipn::HigherOrderConfig::default(),
+      unipn::analysis::tpn::NewlyEnabled::Atomic,
+  )?;
+  ```
+  `BuiltinHigherOrderBackend::verify` dispatches to `explore_timed_higher_order` automatically when `timed` is enabled and the model carries timing constraints, keeping `Data`, `Color`, `Broadcast`, and bounded capacities intact while recording any unsupported `ArcTime`/`ClockPolicy`/`core`/`urgent`/`Priority`/`Stochastic` losses explicitly.
 
 ## 4. Implementing Custom `ExternalCodec` and `PnBackend` Adapters
 
