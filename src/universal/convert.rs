@@ -1,33 +1,27 @@
 //! Lossless lifts into [`UniversalModel`] and explicit forgetful projections.
 //!
-//! Lifts from plain P/T nets (`Net<(), (), ()>`), [`LabeledNet`], and [`PtNet`]
-//! preserve structure, labels, roles, capacities, and arc directions with an
-//! exact [`DegradationReport`]. Forgetful projections strip higher-profile
-//! constraints explicitly and record each loss in the returned report.
+//! Lifts from plain P/T nets (`Net<(), (), ()>`), [`LabeledNet`], [`PtNet`],
+//! [`TpnNet`], and [`TimedNet`] preserve structure, labels, roles, capacities,
+//! timing constraints, and arc directions with an exact [`DegradationReport`].
+//! Forgetful projections strip higher-profile constraints explicitly and record
+//! each loss in the returned report.
 
 use crate::labeled::{LabeledNet, Tag};
 use crate::net::{Arc, ArcDir, Marking, Net, Place, PlaceClass, Transition};
 use crate::pt::PtNet;
+use crate::timed::{TimedNet, TimedState};
+use crate::tpn::{Interval, TpnNet, TpnTransition};
 
+use super::gtspn::{
+    ClockPolicy, Distribution, DistributionError, TimingSpec, time_interval_to_interval,
+};
 use super::lpn::{
     CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalModel, UniversalNet,
     UniversalPlace, UniversalTransition,
 };
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag};
 
-const NON_LPN_FLAGS: &[(ProfileFlag, &str)] = &[
-    (
-        ProfileFlag::Time,
-        "transition timing intervals dropped when forgetting to discrete LPN",
-    ),
-    (
-        ProfileFlag::ArcTime,
-        "arc age intervals dropped when forgetting to discrete LPN",
-    ),
-    (
-        ProfileFlag::Stochastic,
-        "stochastic firing delays and weights dropped when forgetting to discrete LPN",
-    ),
+const NON_LPN_DATA_FLAGS: &[(ProfileFlag, &str)] = &[
     (
         ProfileFlag::Color,
         "colored token sorts and multiset expressions dropped when forgetting to discrete LPN",
@@ -152,6 +146,82 @@ impl From<(&PtNet, Marking)> for UniversalModel {
     }
 }
 
+impl<PL: ToString, TL: ToString> From<&TpnNet<PL, TL>> for UniversalNet {
+    fn from(net: &TpnNet<PL, TL>) -> Self {
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                Place::new(
+                    p.id,
+                    p.name.clone(),
+                    UniversalPlace::labeled(p.kind.0.to_string()),
+                )
+            })
+            .collect();
+        let transitions = net
+            .transitions
+            .iter()
+            .map(|t| {
+                let kind = UniversalTransition::labeled(t.kind.label.to_string())
+                    .with_timing(TimingSpec::interval(t.kind.interval));
+                Transition::new(t.id, t.name.clone(), kind)
+            })
+            .collect();
+        let arcs = lift_arcs(net);
+        Self::from_parts(places, transitions, arcs)
+    }
+}
+
+impl<PL: ToString, TL: ToString> From<(&TpnNet<PL, TL>, Marking)> for UniversalModel {
+    fn from((net, initial): (&TpnNet<PL, TL>, Marking)) -> Self {
+        Self::from_tpn(net, initial)
+    }
+}
+
+impl TryFrom<&TimedNet> for UniversalNet {
+    type Error = DistributionError;
+
+    fn try_from(net: &TimedNet) -> Result<Self, Self::Error> {
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                let kind = UniversalPlace::new()
+                    .with_capacity(p.kind.capacity, CapacityPolicy::Clamp)
+                    .with_saturate(p.kind.saturate);
+                Place::new(p.id, p.name.clone(), kind)
+            })
+            .collect();
+        let mut transitions = Vec::with_capacity(net.transitions.len());
+        for t in &net.transitions {
+            let interval = time_interval_to_interval(t.kind.interval)?;
+            let policy = if t.kind.suspendable {
+                ClockPolicy::AgeMemory
+            } else {
+                ClockPolicy::EnablingMemory
+            };
+            let timing = TimingSpec::interval(interval)
+                .with_core(Some(t.kind.core))
+                .with_policy(policy);
+            let kind = UniversalTransition::new()
+                .with_priority(t.kind.priority)
+                .with_timing(timing);
+            transitions.push(Transition::new(t.id, t.name.clone(), kind));
+        }
+        let arcs = lift_arcs(net);
+        Ok(Self::from_parts(places, transitions, arcs))
+    }
+}
+
+impl TryFrom<(&TimedNet, TimedState)> for UniversalModel {
+    type Error = DistributionError;
+
+    fn try_from((net, initial): (&TimedNet, TimedState)) -> Result<Self, Self::Error> {
+        Self::try_from_timed(net, initial)
+    }
+}
+
 impl UniversalModel {
     /// Losslessly lift an unlabeled P/T net (`Net<(), (), ()>`) into a
     /// [`UniversalModel`].
@@ -181,37 +251,313 @@ impl UniversalModel {
         Self::with_profiles(universal, initial, profiles)
     }
 
-    /// Strip all non-LPN profile flags (`Time`, `ArcTime`, `Stochastic`,
-    /// `Color`, `Data`), returning the relaxed model and the degradation
-    /// entries introduced by this step.
+    /// Losslessly lift a [`TpnNet`] into a [`UniversalModel`], preserving
+    /// labels, firing intervals, and extended arcs.
+    pub fn from_tpn<PL: ToString, TL: ToString>(
+        net: &TpnNet<PL, TL>,
+        initial: Marking,
+    ) -> Self {
+        let universal = UniversalNet::from(net);
+        let mut profiles = Self::infer_profile(&universal);
+        profiles.insert(ProfileFlag::Labeled);
+        profiles.insert(ProfileFlag::Time);
+        Self::with_profiles(universal, initial, profiles)
+    }
+
+    /// Losslessly lift a discrete PTPN [`TimedNet`] into a [`UniversalModel`],
+    /// preserving place capacities with [`CapacityPolicy::Clamp`], saturation
+    /// flags, priorities, core bindings, and stopwatch (`AgeMemory`) policies.
+    pub fn try_from_timed(net: &TimedNet, initial: TimedState) -> Result<Self, DistributionError> {
+        let universal = UniversalNet::try_from(net)?;
+        let mut profiles = Self::infer_profile(&universal);
+        profiles.insert(ProfileFlag::Time);
+        Ok(Self::with_profiles(universal, initial.marking, profiles))
+    }
+
+    /// Strip stochastic firing distributions while keeping timing intervals,
+    /// returning the relaxed model and the degradation entries introduced by
+    /// this step.
     ///
-    /// When [`UnipnProfile::is_lpn_subset`](super::profile::UnipnProfile::is_lpn_subset)
-    /// is already true, this returns an identical clone and an empty (exact) report.
-    pub fn forget_to_lpn(&self) -> (Self, DegradationReport) {
+    /// If any dropped distribution or its enclosing timing interval is invalid,
+    /// the recorded degradation is [`ApproximationKind::Incomplete`]. Non-zero
+    /// priorities embedded in [`Distribution::Immediate`] are preserved on the
+    /// transition when `transition.kind.priority` is still `0`.
+    pub fn forget_stochastic(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
-        for &(flag, detail) in NON_LPN_FLAGS {
-            if out.profiles.contains(flag) {
-                out.profiles.remove(flag);
-                step_report.record("forget_to_lpn", Some(flag), ApproximationKind::OverApprox, detail);
+        let mut had_distribution = false;
+        let mut has_invalid = false;
+        for transition in &mut out.net.transitions {
+            if let Some(timing) = &mut transition.kind.timing
+                && let Some(dist) = timing.distribution.take()
+            {
+                had_distribution = true;
+                if dist.validate().is_err() || !timing.interval.is_valid() {
+                    has_invalid = true;
+                }
+                if let Distribution::Immediate { priority, .. } = dist
+                    && priority != 0
+                    && transition.kind.priority == 0
+                {
+                    transition.kind.priority = priority;
+                    out.profiles.insert(ProfileFlag::Priority);
+                }
             }
+        }
+        if out.profiles.contains(ProfileFlag::Stochastic) || had_distribution {
+            out.profiles.remove(ProfileFlag::Stochastic);
+            let (kind, detail) = if has_invalid {
+                (
+                    ApproximationKind::Incomplete,
+                    "invalid stochastic firing distribution or timing interval dropped while keeping timing intervals",
+                )
+            } else {
+                (
+                    ApproximationKind::OverApprox,
+                    "stochastic firing distributions dropped while keeping timing intervals",
+                )
+            };
+            step_report.record(
+                "forget_stochastic",
+                Some(ProfileFlag::Stochastic),
+                kind,
+                detail,
+            );
         }
 
         out.degradations.extend(step_report.clone());
         (out, step_report)
     }
 
-    /// Drop static transition preemption priorities, returning the relaxed
-    /// model and the degradation entries introduced by this step.
+    /// Strip stochastic distributions, transition timing annotations, and arc
+    /// age intervals, returning the untimed model and the degradation entries
+    /// introduced by this step.
+    pub fn forget_timing(&self) -> (Self, DegradationReport) {
+        let (mut out, mut step_report) = self.forget_stochastic();
+
+        let mut had_transition_timing = false;
+        for transition in &mut out.net.transitions {
+            if transition.kind.timing.take().is_some() {
+                had_transition_timing = true;
+            }
+        }
+        if out.profiles.contains(ProfileFlag::Time) || had_transition_timing {
+            out.profiles.remove(ProfileFlag::Time);
+            step_report.record(
+                "forget_timing",
+                Some(ProfileFlag::Time),
+                ApproximationKind::OverApprox,
+                "transition timing annotations dropped when forgetting to untimed LPN",
+            );
+        }
+
+        let had_arc_timing = out.net.arcs().iter().any(|arc| arc.kind.timing.is_some());
+        let had_age_interval = out.net.arcs().iter().any(|arc| {
+            arc.kind
+                .timing
+                .as_ref()
+                .is_some_and(|at| at.age_interval.is_some())
+        });
+        if had_arc_timing {
+            let (places, transitions, mut arcs) = out.net.into_parts();
+            for arc in &mut arcs {
+                arc.kind.timing = None;
+            }
+            out.net = UniversalNet::from_parts(places, transitions, arcs);
+        }
+        if out.profiles.contains(ProfileFlag::ArcTime) || had_age_interval {
+            out.profiles.remove(ProfileFlag::ArcTime);
+            step_report.record(
+                "forget_timing",
+                Some(ProfileFlag::ArcTime),
+                ApproximationKind::OverApprox,
+                "arc age intervals dropped when forgetting to untimed LPN",
+            );
+        }
+
+        out.degradations = self.degradations.clone();
+        out.degradations.extend(step_report.clone());
+        (out, step_report)
+    }
+
+    /// Strip all non-LPN profile flags and payloads (`Stochastic`, `Time`,
+    /// `ArcTime`, `Color`, `Data`), returning the relaxed model and the
+    /// degradation entries introduced by this step.
+    ///
+    /// When [`UnipnProfile::is_lpn_subset`](super::profile::UnipnProfile::is_lpn_subset)
+    /// is already true and no timing payloads are attached, this returns an
+    /// identical clone and an empty (exact) report.
+    pub fn forget_to_lpn(&self) -> (Self, DegradationReport) {
+        let (mut out, mut step_report) = self.forget_timing();
+
+        for &(flag, detail) in NON_LPN_DATA_FLAGS {
+            if out.profiles.contains(flag) {
+                out.profiles.remove(flag);
+                step_report.record(
+                    "forget_to_lpn",
+                    Some(flag),
+                    ApproximationKind::OverApprox,
+                    detail,
+                );
+            }
+        }
+
+        out.degradations = self.degradations.clone();
+        out.degradations.extend(step_report.clone());
+        (out, step_report)
+    }
+
+    /// Project this model to a dense-time [`TpnNet<String, String>`], returning
+    /// the net, initial marking, and cumulative [`DegradationReport`].
+    ///
+    /// Stochastic densities, color/data flags, priorities, arc age intervals,
+    /// non-enabling-memory clock policies, core bindings, urgency, place
+    /// capacities, and broadcast arcs are reported explicitly rather than
+    /// dropped silently.
+    pub fn to_tpn_net(&self) -> (TpnNet<String, String>, Marking, DegradationReport) {
+        let mut report = self.degradations.clone();
+        let (mut untimed_stoch, stoch_step) = self.forget_stochastic();
+        report.extend(stoch_step);
+
+        for &(flag, detail) in NON_LPN_DATA_FLAGS {
+            if untimed_stoch.profiles.contains(flag) {
+                untimed_stoch.profiles.remove(flag);
+                report.record(
+                    "to_tpn_net",
+                    Some(flag),
+                    ApproximationKind::OverApprox,
+                    detail,
+                );
+            }
+        }
+
+        let (plain_model, prio_step) = untimed_stoch.forget_priorities();
+        report.extend(prio_step);
+
+        let has_arc_time = plain_model.profiles.contains(ProfileFlag::ArcTime)
+            || plain_model.net.arcs().iter().any(|arc| {
+                arc.kind
+                    .timing
+                    .as_ref()
+                    .is_some_and(|at| at.age_interval.is_some())
+            });
+        if has_arc_time {
+            report.record(
+                "to_tpn_net",
+                Some(ProfileFlag::ArcTime),
+                ApproximationKind::OverApprox,
+                "arc age intervals relaxed because TpnNet only supports transition firing intervals",
+            );
+        }
+
+        let has_non_enabling_policy = plain_model.net.transitions.iter().any(|t| {
+            t.kind
+                .timing
+                .as_ref()
+                .is_some_and(|ts| ts.policy != ClockPolicy::EnablingMemory)
+        });
+        if has_non_enabling_policy {
+            report.record(
+                "to_tpn_net",
+                None,
+                ApproximationKind::Incomplete,
+                "AgeMemory/Resampling clock policy cannot be represented in Merlin-Farber TpnNet",
+            );
+        }
+
+        let has_core = plain_model
+            .net
+            .transitions
+            .iter()
+            .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.core.is_some()));
+        if has_core {
+            report.record(
+                "to_tpn_net",
+                None,
+                ApproximationKind::Incomplete,
+                "PTPN core bindings cannot be represented in TpnNet",
+            );
+        }
+
+        let has_urgent = plain_model
+            .net
+            .transitions
+            .iter()
+            .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.urgent));
+        if has_urgent {
+            report.record(
+                "to_tpn_net",
+                None,
+                ApproximationKind::OverApprox,
+                "transition urgency dropped when projecting to TpnNet",
+            );
+        }
+
+        record_unbounded_and_broadcast_losses("to_tpn_net", &plain_model, &mut report);
+
+        let places = plain_model
+            .net
+            .places
+            .iter()
+            .map(|p| Place::new(p.id, p.name.clone(), Tag(p.kind.label.clone())))
+            .collect();
+        let transitions = plain_model
+            .net
+            .transitions
+            .iter()
+            .map(|t| {
+                let interval = t
+                    .kind
+                    .timing
+                    .as_ref()
+                    .map_or(Interval::unbounded(0), |ts| ts.interval);
+                Transition::new(
+                    t.id,
+                    t.name.clone(),
+                    TpnTransition::new(t.kind.label.clone(), interval),
+                )
+            })
+            .collect();
+        let arcs = plain_model
+            .net
+            .arcs()
+            .iter()
+            .map(|arc| Arc::new(arc.place, arc.transition, arc.direction, arc.weight, ()))
+            .collect();
+
+        (
+            TpnNet::from_parts(places, transitions, arcs),
+            self.initial.clone(),
+            report,
+        )
+    }
+
+    /// Drop static transition preemption priorities (including priorities
+    /// embedded in [`Distribution::Immediate`]), returning the relaxed model
+    /// and the degradation entries introduced by this step.
     pub fn forget_priorities(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
-        let has_nonzero_priority = out.net.transitions.iter().any(|t| t.kind.priority != 0);
+        let has_nonzero_priority = out.net.transitions.iter().any(|t| {
+            t.kind.priority != 0
+                || t.kind.timing.as_ref().is_some_and(|ts| {
+                    matches!(
+                        ts.distribution,
+                        Some(Distribution::Immediate { priority, .. }) if priority != 0
+                    )
+                })
+        });
         if out.profiles.contains(ProfileFlag::Priority) || has_nonzero_priority {
             for transition in &mut out.net.transitions {
                 transition.kind.priority = 0;
+                if let Some(timing) = &mut transition.kind.timing
+                    && let Some(Distribution::Immediate { priority, .. }) =
+                        &mut timing.distribution
+                {
+                    *priority = 0;
+                }
             }
             out.profiles.remove(ProfileFlag::Priority);
             step_report.record(
@@ -239,46 +585,7 @@ impl UniversalModel {
         let (plain_model, prio_step) = lpn_model.forget_priorities();
         report.extend(prio_step);
 
-        let mut has_reject_cap = false;
-        let mut has_clamp_cap = false;
-        for place in &plain_model.net.places {
-            if place.kind.capacity.is_some() {
-                match place.kind.capacity_policy {
-                    CapacityPolicy::Reject => has_reject_cap = true,
-                    CapacityPolicy::Clamp => has_clamp_cap = true,
-                }
-            }
-        }
-        if has_reject_cap {
-            report.record(
-                "to_labeled_net",
-                None,
-                ApproximationKind::OverApprox,
-                "rejecting place capacities relaxed because LabeledNet is unbounded",
-            );
-        }
-        if has_clamp_cap {
-            report.record(
-                "to_labeled_net",
-                None,
-                ApproximationKind::Incomplete,
-                "clamping place capacities cannot be represented faithfully in unbounded LabeledNet",
-            );
-        }
-
-        let has_broadcast = plain_model
-            .net
-            .arcs()
-            .iter()
-            .any(|arc| matches!(arc.direction, ArcDir::Broadcast { .. }));
-        if has_broadcast {
-            report.record(
-                "to_labeled_net",
-                Some(ProfileFlag::ExtendedArcs),
-                ApproximationKind::Incomplete,
-                "broadcast arcs are not executed by LabeledNet firing semantics",
-            );
-        }
+        record_unbounded_and_broadcast_losses("to_labeled_net", &plain_model, &mut report);
 
         let places = plain_model
             .net
@@ -304,5 +611,52 @@ impl UniversalModel {
             self.initial.clone(),
             report,
         )
+    }
+}
+
+fn record_unbounded_and_broadcast_losses(
+    pass: &str,
+    model: &UniversalModel,
+    report: &mut DegradationReport,
+) {
+    let mut has_reject_cap = false;
+    let mut has_clamp_cap = false;
+    for place in &model.net.places {
+        if place.kind.capacity.is_some() {
+            match place.kind.capacity_policy {
+                CapacityPolicy::Reject => has_reject_cap = true,
+                CapacityPolicy::Clamp => has_clamp_cap = true,
+            }
+        }
+    }
+    if has_reject_cap {
+        report.record(
+            pass,
+            None,
+            ApproximationKind::OverApprox,
+            "rejecting place capacities relaxed because target net is unbounded",
+        );
+    }
+    if has_clamp_cap {
+        report.record(
+            pass,
+            None,
+            ApproximationKind::Incomplete,
+            "clamping place capacities cannot be represented faithfully in unbounded target net",
+        );
+    }
+
+    let has_broadcast = model
+        .net
+        .arcs()
+        .iter()
+        .any(|arc| matches!(arc.direction, ArcDir::Broadcast { .. }));
+    if has_broadcast {
+        report.record(
+            pass,
+            Some(ProfileFlag::ExtendedArcs),
+            ApproximationKind::Incomplete,
+            "broadcast arcs are not executed by target net firing semantics",
+        );
     }
 }

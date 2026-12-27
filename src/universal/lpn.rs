@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::net::{
     ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TransitionId, TransitionRole,
 };
+use crate::tpn::Interval;
 
+use super::gtspn::{ArcTiming, Distribution, DistributionError, TimingSpec};
 use super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
 /// How a bounded place responds when a transition tries to push its token
@@ -164,7 +166,7 @@ impl UniversalPlace {
 }
 
 /// Transition kind payload for [`UniversalNet`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UniversalTransition {
     /// Canonical transition label (empty string denotes silent / tau).
     pub label: String,
@@ -174,6 +176,9 @@ pub struct UniversalTransition {
     /// Static preemption priority (higher fires first under [`PriorityView`](super::PriorityView)).
     #[serde(default)]
     pub priority: i32,
+    /// Optional timing and stochastic firing annotation (GTSPN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<TimingSpec>,
     /// Extensible key-value metadata for lossless round-trips and codecs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
@@ -205,6 +210,18 @@ impl UniversalTransition {
         self
     }
 
+    /// Set the transition's GTSPN [`TimingSpec`], synchronizing `priority`
+    /// from [`Distribution::Immediate`] when `self.priority` is still `0`.
+    pub fn with_timing(mut self, timing: TimingSpec) -> Self {
+        if self.priority == 0
+            && let Some(Distribution::Immediate { priority, .. }) = timing.distribution
+        {
+            self.priority = priority;
+        }
+        self.timing = Some(timing);
+        self
+    }
+
     /// Return `None` for silent (empty-label) transitions and `Some(label)` otherwise.
     pub fn observable_label(&self) -> Option<&str> {
         if self.label.is_empty() {
@@ -215,13 +232,24 @@ impl UniversalTransition {
     }
 }
 
-/// Arc kind payload for [`UniversalNet`], kept minimal in the LPN core and
-/// ready for timing and color/data fields in subsequent profiles.
+/// Arc kind payload for [`UniversalNet`], carrying optional token age timing
+/// (GTSPN) and extensible metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UniversalArc {
+    /// Optional token age interval annotation (TAPAAL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<ArcTiming>,
     /// Extensible key-value metadata for lossless round-trips and codecs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+}
+
+impl UniversalArc {
+    /// Attach an [`ArcTiming`] annotation to this arc.
+    pub fn with_timing(mut self, timing: ArcTiming) -> Self {
+        self.timing = Some(timing);
+        self
+    }
 }
 
 /// The universal Petri-net graph over [`UniversalPlace`], [`UniversalTransition`],
@@ -293,6 +321,27 @@ impl UniversalModel {
             profile.insert(ProfileFlag::Priority);
         }
 
+        if net.transitions.iter().any(|t| t.kind.timing.is_some()) {
+            profile.insert(ProfileFlag::Time);
+        }
+
+        if net
+            .transitions
+            .iter()
+            .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.distribution.is_some()))
+        {
+            profile.insert(ProfileFlag::Time);
+            profile.insert(ProfileFlag::Stochastic);
+        }
+
+        if net
+            .arcs()
+            .iter()
+            .any(|a| a.kind.timing.as_ref().is_some_and(|at| at.age_interval.is_some()))
+        {
+            profile.insert(ProfileFlag::ArcTime);
+        }
+
         profile
     }
 }
@@ -344,6 +393,54 @@ impl UniversalBuilder {
             name,
             UniversalTransition::labeled(label).with_priority(priority),
         )
+    }
+
+    /// Add a labeled transition carrying a GTSPN [`TimingSpec`].
+    pub fn add_timed_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        timing: TimingSpec,
+    ) -> TransitionId {
+        self.add_transition(name, UniversalTransition::labeled(label).with_timing(timing))
+    }
+
+    /// Add a labeled transition carrying a validated stochastic [`Distribution`],
+    /// copying `priority` when `distribution` is [`Distribution::Immediate`].
+    pub fn add_stochastic_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        distribution: Distribution,
+    ) -> Result<TransitionId, DistributionError> {
+        let priority = match distribution {
+            Distribution::Immediate { priority, .. } => priority,
+            _ => 0,
+        };
+        let (timing, _) = TimingSpec::from_distribution(distribution)?;
+        Ok(self.add_transition(
+            name,
+            UniversalTransition::labeled(label)
+                .with_priority(priority)
+                .with_timing(timing),
+        ))
+    }
+
+    /// Add a weighted input arc carrying a TAPAAL token `age` interval.
+    pub fn add_timed_input(
+        &mut self,
+        place: PlaceId,
+        transition: TransitionId,
+        weight: usize,
+        age: Interval,
+    ) {
+        self.add_arc(
+            place,
+            transition,
+            ArcDir::Input,
+            weight,
+            UniversalArc::default().with_timing(ArcTiming::age(age)),
+        );
     }
 
     /// Add a weighted input arc from `place` to `transition`.
