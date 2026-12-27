@@ -1,0 +1,287 @@
+//! External solver backend traits and built-in sound LPN verifier.
+//!
+//! [`PnBackend`] abstracts verification engines (both UniPN's built-in
+//! explorers and external drivers for Romeo, ORIS, Tina, or LoLA). Results
+//! carry a [`DegradationReport`] and an optional firing witness whose external
+//! identifiers map back to [`TransitionId`] via
+//! [`BackendResult::resolve_witness_ids`].
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{AnalysisConfig, find_deadlocks};
+use crate::net::{PlaceId, TransitionId};
+
+use super::codec::IdMap;
+use super::lpn::UniversalModel;
+use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
+
+/// Verification query submitted to a [`PnBackend`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuerySpec {
+    /// Whether no reachable deadlock state exists.
+    DeadlockFreedom,
+    /// Compute or verify a token bound for `place`.
+    PlaceBound { place: PlaceId },
+    /// Whether a reachable marking covers at least `required_tokens`.
+    ReachableMarking {
+        required_tokens: BTreeMap<PlaceId, usize>,
+    },
+    /// Computation Tree Logic query text.
+    Ctl { formula: String },
+    /// Linear Temporal Logic query text.
+    Ltl { formula: String },
+    /// Backend-specific raw query payload.
+    Raw { language: String, query: String },
+}
+
+/// Verdict returned by a [`PnBackend`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackendVerdict {
+    /// Property holds soundly for the requested model.
+    Satisfied,
+    /// Property is soundly refuted (see `witness` when available).
+    Violated,
+    /// Verification was inconclusive due to truncation or unsound approximation.
+    Unknown,
+    /// The backend does not support this query kind or target.
+    Unsupported,
+}
+
+/// One step in a backend counterexample or reachability witness trace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendTraceStep {
+    /// Resolved UniPN transition ID, if mapped.
+    pub transition: Option<TransitionId>,
+    /// Transition identifier reported by the backend.
+    pub external_id: String,
+    /// Optional timing delay text emitted by timed/stochastic backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<String>,
+}
+
+/// Result returned by [`PnBackend::verify`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendResult {
+    pub backend: String,
+    pub verdict: BackendVerdict,
+    pub witness: Vec<BackendTraceStep>,
+    pub degradations: DegradationReport,
+    pub summary: String,
+}
+
+impl BackendResult {
+    /// Resolve missing `transition` IDs in `self.witness` using `id_map`.
+    pub fn resolve_witness_ids(&mut self, id_map: &IdMap) {
+        for step in &mut self.witness {
+            if step.transition.is_none() {
+                step.transition = id_map.transition_id(&step.external_id);
+            }
+        }
+    }
+}
+
+/// Uniform verification contract implemented by built-in and external solvers.
+pub trait PnBackend {
+    /// Canonical backend identifier.
+    fn backend_id(&self) -> &'static str;
+
+    /// Feature profile flags handled natively by this backend.
+    fn supported_profiles(&self) -> UnipnProfile;
+
+    /// Verify `query` on `model`.
+    fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult;
+}
+
+/// Built-in discrete LPN verification backend backed by UniPN's explorer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BuiltinLpnBackend {
+    pub config: AnalysisConfig,
+}
+
+impl BuiltinLpnBackend {
+    /// Construct a built-in backend with the given exploration `config`.
+    pub fn new(config: AnalysisConfig) -> Self {
+        Self { config }
+    }
+}
+
+fn trace_steps(model: &UniversalModel, trace: Vec<TransitionId>) -> Vec<BackendTraceStep> {
+    trace
+        .into_iter()
+        .map(|tid| {
+            let external_id = model
+                .net
+                .transition(tid)
+                .map_or_else(|| format!("t{}", tid.index()), |t| t.name.clone());
+            BackendTraceStep {
+                transition: Some(tid),
+                external_id,
+                delay: None,
+            }
+        })
+        .collect()
+}
+
+impl PnBackend for BuiltinLpnBackend {
+    fn backend_id(&self) -> &'static str {
+        "unipn-builtin-lpn"
+    }
+
+    fn supported_profiles(&self) -> UnipnProfile {
+        UnipnProfile::LPN | ProfileFlag::ExtendedArcs | ProfileFlag::Priority
+    }
+
+    fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        let (lpn, step_deg) = model.forget_to_lpn();
+        let mut degradations = model.degradations.clone();
+        degradations.extend(step_deg);
+
+        let exact = degradations.is_exact();
+        let over_approx = degradations.overall_kind() == ApproximationKind::OverApprox;
+        let graph = lpn.explore_lpn(&self.config);
+
+        match query {
+            QuerySpec::DeadlockFreedom => {
+                if !exact {
+                    return BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "deadlock check is inconclusive under non-exact abstraction"
+                            .to_string(),
+                    };
+                }
+                let deadlocks = find_deadlocks(&graph, |m| lpn.net.is_deadlock(m));
+                if let Some(&first_dead) = deadlocks.first() {
+                    let witness = trace_steps(&lpn, graph.trace_to(first_dead));
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Violated,
+                        witness,
+                        degradations,
+                        summary: format!("found {} reachable deadlock state(s)", deadlocks.len()),
+                    }
+                } else if !graph.truncated {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Satisfied,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: format!(
+                            "deadlock-free across {} reachable state(s)",
+                            graph.state_count()
+                        ),
+                    }
+                } else {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "state-space exploration truncated before proving deadlock freedom"
+                            .to_string(),
+                    }
+                }
+            }
+            QuerySpec::ReachableMarking { required_tokens } => {
+                let hit = graph.states.iter().enumerate().find(|(_, state)| {
+                    required_tokens
+                        .iter()
+                        .all(|(&place, &min)| state.tokens(place) >= min)
+                });
+                if let Some((idx, _)) = hit {
+                    if exact {
+                        BackendResult {
+                            backend: self.backend_id().to_string(),
+                            verdict: BackendVerdict::Satisfied,
+                            witness: trace_steps(&lpn, graph.trace_to(idx)),
+                            degradations,
+                            summary: "target marking is reachable".to_string(),
+                        }
+                    } else {
+                        BackendResult {
+                            backend: self.backend_id().to_string(),
+                            verdict: BackendVerdict::Unknown,
+                            witness: Vec::new(),
+                            degradations,
+                            summary: "target marking reached only in non-exact abstraction"
+                                .to_string(),
+                        }
+                    }
+                } else if !graph.truncated && (exact || over_approx) {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Violated,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: if exact {
+                            "target marking is unreachable".to_string()
+                        } else {
+                            "target marking is soundly unreachable in over-approximation"
+                                .to_string()
+                        },
+                    }
+                } else {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "reachability query inconclusive".to_string(),
+                    }
+                }
+            }
+            QuerySpec::PlaceBound { place } => {
+                if place.index() >= lpn.net.num_places() {
+                    return BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unsupported,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "unknown place id".to_string(),
+                    };
+                }
+                let max_tok = graph
+                    .states
+                    .iter()
+                    .map(|state| state.tokens(*place))
+                    .max()
+                    .unwrap_or(0);
+                if !graph.truncated && (exact || over_approx) {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Satisfied,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: format!(
+                            "max_tokens={max_tok}{}",
+                            if exact {
+                                ""
+                            } else {
+                                " (sound upper bound)"
+                            }
+                        ),
+                    }
+                } else {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "place bound query inconclusive".to_string(),
+                    }
+                }
+            }
+            QuerySpec::Ctl { .. } | QuerySpec::Ltl { .. } | QuerySpec::Raw { .. } => BackendResult {
+                backend: self.backend_id().to_string(),
+                verdict: BackendVerdict::Unsupported,
+                witness: Vec::new(),
+                degradations,
+                summary: "query kind not supported by built-in LPN backend".to_string(),
+            },
+        }
+    }
+}
