@@ -60,10 +60,8 @@ fn lift_arcs<AK>(net: &Net<impl Sized, impl Sized, AK>) -> Vec<Arc<UniversalArc>
         .collect()
 }
 
-impl UniversalModel {
-    /// Losslessly lift an unlabeled P/T net (`Net<(), (), ()>`) into a
-    /// [`UniversalModel`].
-    pub fn from_plain_pt(net: &Net<(), (), ()>, initial: Marking) -> Self {
+impl From<&Net<(), (), ()>> for UniversalNet {
+    fn from(net: &Net<(), (), ()>) -> Self {
         let places = net
             .places
             .iter()
@@ -75,15 +73,12 @@ impl UniversalModel {
             .map(|t| Transition::new(t.id, t.name.clone(), UniversalTransition::default()))
             .collect();
         let arcs = lift_arcs(net);
-        Self::new(UniversalNet::from_parts(places, transitions, arcs), initial)
+        Self::from_parts(places, transitions, arcs)
     }
+}
 
-    /// Losslessly lift a [`LabeledNet`] into a [`UniversalModel`], converting
-    /// place and transition labels via `ToString`.
-    pub fn from_labeled<PL: ToString, TL: ToString>(
-        net: &LabeledNet<PL, TL>,
-        initial: Marking,
-    ) -> Self {
+impl<PL: ToString, TL: ToString> From<&LabeledNet<PL, TL>> for UniversalNet {
+    fn from(net: &LabeledNet<PL, TL>) -> Self {
         let places = net
             .places
             .iter()
@@ -107,16 +102,12 @@ impl UniversalModel {
             })
             .collect();
         let arcs = lift_arcs(net);
-        let universal = UniversalNet::from_parts(places, transitions, arcs);
-        let mut profiles = Self::infer_profile(&universal);
-        profiles.insert(ProfileFlag::Labeled);
-        Self::with_profiles(universal, initial, profiles)
+        Self::from_parts(places, transitions, arcs)
     }
+}
 
-    /// Losslessly lift a [`PtNet`] into a [`UniversalModel`], preserving place
-    /// roles, spans, capacities with [`CapacityPolicy::Clamp`], transition
-    /// labels, and [`TransitionRoleFlags`].
-    pub fn from_pt(net: &PtNet, initial: Marking) -> Self {
+impl From<&PtNet> for UniversalNet {
+    fn from(net: &PtNet) -> Self {
         let places = net
             .places
             .iter()
@@ -139,7 +130,52 @@ impl UniversalModel {
             })
             .collect();
         let arcs = lift_arcs(net);
-        let universal = UniversalNet::from_parts(places, transitions, arcs);
+        Self::from_parts(places, transitions, arcs)
+    }
+}
+
+impl From<(&Net<(), (), ()>, Marking)> for UniversalModel {
+    fn from((net, initial): (&Net<(), (), ()>, Marking)) -> Self {
+        Self::from_plain_pt(net, initial)
+    }
+}
+
+impl<PL: ToString, TL: ToString> From<(&LabeledNet<PL, TL>, Marking)> for UniversalModel {
+    fn from((net, initial): (&LabeledNet<PL, TL>, Marking)) -> Self {
+        Self::from_labeled(net, initial)
+    }
+}
+
+impl From<(&PtNet, Marking)> for UniversalModel {
+    fn from((net, initial): (&PtNet, Marking)) -> Self {
+        Self::from_pt(net, initial)
+    }
+}
+
+impl UniversalModel {
+    /// Losslessly lift an unlabeled P/T net (`Net<(), (), ()>`) into a
+    /// [`UniversalModel`].
+    pub fn from_plain_pt(net: &Net<(), (), ()>, initial: Marking) -> Self {
+        Self::new(UniversalNet::from(net), initial)
+    }
+
+    /// Losslessly lift a [`LabeledNet`] into a [`UniversalModel`], converting
+    /// place and transition labels via `ToString`.
+    pub fn from_labeled<PL: ToString, TL: ToString>(
+        net: &LabeledNet<PL, TL>,
+        initial: Marking,
+    ) -> Self {
+        let universal = UniversalNet::from(net);
+        let mut profiles = Self::infer_profile(&universal);
+        profiles.insert(ProfileFlag::Labeled);
+        Self::with_profiles(universal, initial, profiles)
+    }
+
+    /// Losslessly lift a [`PtNet`] into a [`UniversalModel`], preserving place
+    /// roles, spans, capacities with [`CapacityPolicy::Clamp`], transition
+    /// labels, and [`TransitionRoleFlags`].
+    pub fn from_pt(net: &PtNet, initial: Marking) -> Self {
+        let universal = UniversalNet::from(net);
         let mut profiles = Self::infer_profile(&universal);
         profiles.insert(ProfileFlag::Labeled);
         Self::with_profiles(universal, initial, profiles)

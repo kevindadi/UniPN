@@ -4,10 +4,10 @@ use unipn::analysis::invariants::{FarkasLimits, p_semiflows};
 use unipn::net::ArcDir;
 use unipn::{
     AnalysisConfig, ApproximationKind, CapacityPolicy, ControlSub, CtlFormula, DegradationReport,
-    LabeledBuilder, LabeledNet, Marking, Net, PlaceClass, PlaceRole, PlaceType, ProfileFlag,
-    PtBuilder, PtNet, PtPlaceKind, PtTransitionKind, Tag, TransitionRole, TransitionType,
-    UnipnProfile, UniversalBuilder, UniversalModel, check_ctl, check_stuttering_refinement, explore,
-    find_deadlocks,
+    LabeledBuilder, LabeledNet, Marking, Net, NetLike, PlaceClass, PlaceRole, PlaceRoleTag,
+    PlaceType, ProfileFlag, PtBuilder, PtNet, PtPlaceKind, PtTransitionKind, Semantics, Tag,
+    TransitionRole, TransitionType, UnipnProfile, UniversalBuilder, UniversalModel, UniversalNet,
+    UniversalPlace, check_ctl, check_stuttering_refinement, explore, find_deadlocks,
 };
 
 fn manual_plain_pt_reachable(
@@ -413,4 +413,132 @@ fn universal_model_serde_json_round_trip() {
 
     let decoded: UniversalModel = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, model);
+}
+
+#[test]
+fn reject_capacity_deadlock_and_self_loop_boundary() {
+    // Control place feeding a full Reject-policy destination must be blocked and deadlocked.
+    let mut b_dead = UniversalBuilder::new();
+    let ctrl = b_dead.add_marked_place(
+        "ctrl",
+        UniversalPlace::labeled("BB").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        1,
+    );
+    let full = b_dead.add_bounded_place("full", "Full", 1, 1, CapacityPolicy::Reject);
+    let t_dead = b_dead.add_labeled_transition("t_dead", "enter");
+    b_dead.add_input(ctrl, t_dead, 1);
+    b_dead.add_output(t_dead, full, 1);
+    let dead_model = b_dead.build_model();
+
+    assert!(!dead_model.net.can_fire(&dead_model.initial, t_dead));
+    let dead_graph = dead_model.explore_lpn(&AnalysisConfig::default());
+    assert_eq!(dead_graph.blocked, vec![0]);
+    assert_eq!(
+        find_deadlocks(&dead_graph, |m| dead_model.net.is_deadlock(m)),
+        vec![0]
+    );
+
+    // Self-loop on a full Reject-policy place must remain enabled and preserve the marking.
+    let mut b_loop = UniversalBuilder::new();
+    let res = b_loop.add_bounded_place("res", "Res", 1, 1, CapacityPolicy::Reject);
+    let t_loop = b_loop.add_labeled_transition("t_loop", "use");
+    b_loop.add_input(res, t_loop, 1);
+    b_loop.add_output(t_loop, res, 1);
+    let loop_model = b_loop.build_model();
+
+    assert!(loop_model.net.can_fire(&loop_model.initial, t_loop));
+    assert_eq!(
+        NetLike::fire(&loop_model.net, &loop_model.initial, t_loop),
+        Some(loop_model.initial.clone())
+    );
+
+    // Mixed Clamp output -> Broadcast -> Reject destination chain.
+    let build_chain = |dst_cap: usize| {
+        let mut b = UniversalBuilder::new();
+        let src = b.add_bounded_place("src", "Src", 1, 2, CapacityPolicy::Clamp);
+        let dst = b.add_bounded_place("dst", "Dst", 0, dst_cap, CapacityPolicy::Reject);
+        let t = b.add_labeled_transition("t", "flush");
+        b.add_output(t, src, 5);
+        b.add_broadcast(src, t, dst);
+        (b.build_model(), dst, t)
+    };
+
+    let (too_small, _, t_small) = build_chain(1);
+    assert!(!too_small.net.can_fire(&too_small.initial, t_small));
+    assert_eq!(
+        NetLike::fire(&too_small.net, &too_small.initial, t_small),
+        None
+    );
+
+    let (just_right, dst_ok, t_ok) = build_chain(2);
+    assert!(just_right.net.can_fire(&just_right.initial, t_ok));
+    let next = NetLike::fire(&just_right.net, &just_right.initial, t_ok).unwrap();
+    assert_eq!(next.tokens(dst_ok), 2);
+}
+
+#[test]
+fn capacity_blocked_high_priority_does_not_preempt_fireable_low_priority() {
+    let mut builder = UniversalBuilder::new();
+    let start = builder.add_labeled_place("start", "Start", 1);
+    let full = builder.add_bounded_place("full", "Full", 1, 1, CapacityPolicy::Reject);
+    let lo_done = builder.add_labeled_place("lo_done", "LoDone", 0);
+    let t_hi = builder.add_priority_transition("hi", "hi", 10);
+    let t_lo = builder.add_priority_transition("lo", "lo", 0);
+    builder.add_input(start, t_hi, 1);
+    builder.add_output(t_hi, full, 1);
+    builder.add_input(start, t_lo, 1);
+    builder.add_output(t_lo, lo_done, 1);
+
+    let model = builder.build_model();
+    assert_eq!(model.net.enabled_with_priority(&model.initial), vec![t_lo]);
+
+    let graph = model.explore_lpn(&AnalysisConfig::default());
+    assert_eq!(graph.state_count(), 2);
+    assert_eq!(graph.edge_count(), 1);
+    assert_eq!(graph.states[1].tokens(lo_done), 1);
+}
+
+#[test]
+fn from_trait_lifts_match_constructors() {
+    let mut plain: Net<(), (), ()> = Net::new();
+    let p0 = plain.add_place("p0", ());
+    let t0 = plain.add_transition("t0", ());
+    plain.add_arc(p0, t0, ArcDir::Input, 1, ());
+    let plain_init = Marking::new(vec![1]);
+    assert_eq!(
+        UniversalNet::from(&plain),
+        UniversalModel::from_plain_pt(&plain, plain_init.clone()).net
+    );
+    assert_eq!(
+        UniversalModel::from((&plain, plain_init.clone())),
+        UniversalModel::from_plain_pt(&plain, plain_init)
+    );
+
+    let mut lb: LabeledBuilder<String, String> = LabeledBuilder::new();
+    let lp0 = lb.add_marked_place("p0", Tag("Ready".to_string()), 1);
+    let lt0 = lb.add_transition("t0", Tag("go".to_string()));
+    lb.add_input_arc(lp0, lt0, 1);
+    let (labeled, labeled_init) = lb.build();
+    assert_eq!(
+        UniversalNet::from(&labeled),
+        UniversalModel::from_labeled(&labeled, labeled_init.clone()).net
+    );
+    assert_eq!(
+        UniversalModel::from((&labeled, labeled_init.clone())),
+        UniversalModel::from_labeled(&labeled, labeled_init)
+    );
+
+    let mut pb = PtBuilder::new();
+    let pp0 = pb.add_marked_place("p0", PtPlaceKind::control(ControlSub::FunctionStart), 1);
+    let pt0 = pb.add_transition("t0", PtTransitionKind::new(TransitionType::Goto));
+    pb.add_arc(pp0, pt0, ArcDir::Input, 1, ());
+    let (pt_net, pt_init) = pb.build();
+    assert_eq!(
+        UniversalNet::from(&pt_net),
+        UniversalModel::from_pt(&pt_net, pt_init.clone()).net
+    );
+    assert_eq!(
+        UniversalModel::from((&pt_net, pt_init.clone())),
+        UniversalModel::from_pt(&pt_net, pt_init)
+    );
 }

@@ -106,11 +106,99 @@ fn add_with_policy(
     }
 }
 
+fn slot_value(
+    scratch: &mut Vec<(PlaceId, usize)>,
+    marking: &Marking,
+    net: &UniversalNet,
+    transition: TransitionId,
+    place: PlaceId,
+) -> usize {
+    if let Some(&(_, value)) = scratch.iter().find(|&&(p, _)| p == place) {
+        return value;
+    }
+    let initial = marking
+        .tokens(place)
+        .saturating_sub(net.input_weight(place, transition));
+    scratch.push((place, initial));
+    initial
+}
+
+fn set_slot(scratch: &mut [(PlaceId, usize)], marking: &Marking, place: PlaceId, value: usize) {
+    if place.index() >= marking.len() {
+        return;
+    }
+    if let Some((_, slot)) = scratch.iter_mut().find(|(p, _)| *p == place) {
+        *slot = value;
+    }
+}
+
+impl UniversalNet {
+    /// Whether firing `transition` from `marking` satisfies every destination
+    /// place's capacity policy and avoids `usize` overflow.
+    ///
+    /// Returns `true` without allocating when all output and broadcast targets
+    /// use [`CapacityPolicy::Clamp`].
+    pub fn capacity_allows(&self, marking: &Marking, transition: TransitionId) -> bool {
+        let has_reject_target = self.arcs_for(transition).any(|arc| {
+            let target = match arc.direction {
+                ArcDir::Output => Some(arc.place),
+                ArcDir::Broadcast { to } => Some(to),
+                _ => None,
+            };
+            target.is_some_and(|p| {
+                self.place(p)
+                    .map_or(CapacityPolicy::Reject, |pl| pl.kind.capacity_policy)
+                    == CapacityPolicy::Reject
+            })
+        });
+        if !has_reject_target {
+            return true;
+        }
+
+        let mut scratch: Vec<(PlaceId, usize)> = Vec::new();
+        for arc in self.arcs_of(transition, ArcDir::Output) {
+            let (capacity, policy) = self.place(arc.place).map_or(
+                (None, CapacityPolicy::Reject),
+                |p| (p.kind.capacity, p.kind.capacity_policy),
+            );
+            let current = slot_value(&mut scratch, marking, self, transition, arc.place);
+            let Some(updated) = add_with_policy(current, arc.weight, capacity, policy) else {
+                return false;
+            };
+            set_slot(&mut scratch, marking, arc.place, updated);
+        }
+
+        let mut moves: Vec<(PlaceId, usize)> = Vec::new();
+        for arc in self.arcs_for(transition) {
+            if let ArcDir::Broadcast { to } = arc.direction {
+                let count = slot_value(&mut scratch, marking, self, transition, arc.place);
+                if count > 0 {
+                    set_slot(&mut scratch, marking, arc.place, 0);
+                    moves.push((to, count));
+                }
+            }
+        }
+        for (to, count) in moves {
+            let (capacity, policy) = self.place(to).map_or(
+                (None, CapacityPolicy::Reject),
+                |p| (p.kind.capacity, p.kind.capacity_policy),
+            );
+            let current = slot_value(&mut scratch, marking, self, transition, to);
+            let Some(updated) = add_with_policy(current, count, capacity, policy) else {
+                return false;
+            };
+            set_slot(&mut scratch, marking, to, updated);
+        }
+
+        true
+    }
+}
+
 impl Semantics for UniversalNet {
     type State = Marking;
 
     fn can_fire(&self, state: &Self::State, transition: TransitionId) -> bool {
-        self.structurally_enabled(state, transition)
+        self.structurally_enabled(state, transition) && self.capacity_allows(state, transition)
     }
 
     fn fire_enabled(&self, state: &Self::State, transition: TransitionId) -> Option<Self::State> {
@@ -164,14 +252,14 @@ impl UniversalNet {
         PriorityView(self)
     }
 
-    /// Return the structurally enabled transitions tying for the highest
-    /// static `priority` in `marking`.
+    /// Return the enabled transitions tying for the highest static `priority`
+    /// in `marking`, excluding transitions blocked by capacity policies.
     pub fn enabled_with_priority(&self, marking: &Marking) -> Vec<TransitionId> {
         let mut best_priority: Option<i32> = None;
         let mut enabled = Vec::new();
 
         for transition in &self.transitions {
-            if !self.structurally_enabled(marking, transition.id) {
+            if !self.can_fire(marking, transition.id) {
                 continue;
             }
             let prio = transition.kind.priority;
@@ -230,6 +318,11 @@ impl NetLike for PriorityView<'_> {
 impl UniversalModel {
     /// Explore the discrete LPN state space of this model, automatically using
     /// [`PriorityView`] when the active profile includes `Priority`.
+    ///
+    /// Non-LPN profile dimensions (`Time`, `ArcTime`, `Stochastic`, `Color`,
+    /// `Data`) are ignored during discrete LPN exploration. Call
+    /// [`UniversalModel::forget_to_lpn`] first if an explicit
+    /// [`DegradationReport`](super::profile::DegradationReport) is required.
     pub fn explore_lpn(&self, config: &AnalysisConfig) -> ReachabilityGraph<Marking> {
         if self.profiles.has_priority() {
             explore(&self.net.with_priority(), self.initial.clone(), config)
