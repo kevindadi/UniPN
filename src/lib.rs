@@ -10,7 +10,9 @@
 //! - [`tpn::TpnNet`] — the dense-time (Merlin–Farber) time Petri net.
 //!
 //! plus [`labeled::LabeledNet`], a plain P/T net over caller-chosen place and
-//! transition labels, for analyzing a labeled net without writing a frontend.
+//! transition labels, for analyzing a labeled net without writing a frontend,
+//! and [`universal::UniversalModel`], the profile-tagged LPN superclass core
+//! with explicit degradation tracking.
 //!
 //! Each net differs only in its place/transition/arc *kind* payloads and its
 //! own firing semantics; the structure, ids, weights, and marking are shared.
@@ -32,6 +34,9 @@
 //!   frontend, each holding its `kinds` (the payloads and net alias) and
 //!   `semantics` (its firing), plus whatever else that frontend needs
 //!   (`builder`, `expr`, `interval`, `dot`);
+//! - [`universal`] — the composable [`UnipnProfile`]-tagged LPN superclass
+//!   ([`UniversalNet`] / [`UniversalModel`]), lossless lifts, and explicit
+//!   [`DegradationReport`] tracking;
 //! - [`analysis`] — the [`NetLike`] firing contract, the generic explorer, the
 //!   label-level checks in [`analysis::labels`], and one analysis module per
 //!   frontend: [`analysis::pt`], [`analysis::cvn`], and `analysis::timed`
@@ -62,6 +67,7 @@ pub mod net;
 pub mod pt;
 pub mod timed;
 pub mod tpn;
+pub mod universal;
 
 pub use analysis::{
     AmpleSelection, AnalysisConfig, BugKind, Counterexample, CtlFormula, DivergenceWitness,
@@ -98,3 +104,8 @@ pub use timed::{
     TimedState, TimedTransitionKind,
 };
 pub use tpn::{Interval, IntervalError, TpnBuilder, TpnNet, TpnTransition, UpperBound};
+pub use universal::{
+    ApproximationKind, CapacityPolicy, DegradationEntry, DegradationReport, PlaceRoleTag,
+    PriorityView, ProfileFlag, TransitionRoleFlags, UnipnProfile, UniversalArc, UniversalBuilder,
+    UniversalModel, UniversalNet, UniversalPlace, UniversalTransition,
+};
