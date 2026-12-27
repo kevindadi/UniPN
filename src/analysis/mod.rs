@@ -152,6 +152,54 @@ where
     }
 }
 
+/// Action-generic firing contract satisfied by plain nets, colored/binding
+/// nets, and symbolic transition systems.
+pub trait TransitionSystem {
+    type State: Clone + Eq + Hash;
+    type Action: Clone + Eq + Hash;
+
+    /// Actions enabled from `state`.
+    fn enabled_actions(&self, state: &Self::State) -> Vec<Self::Action>;
+
+    /// Execute `action` from `state`; `None` if it is disabled or rejected.
+    fn fire_action(&self, state: &Self::State, action: &Self::Action) -> Option<Self::State>;
+
+    /// Execute an `action` that [`enabled_actions`](TransitionSystem::enabled_actions)
+    /// just returned for this same `state`.
+    fn successor_action(&self, state: &Self::State, action: &Self::Action) -> Option<Self::State> {
+        self.fire_action(state, action)
+    }
+}
+
+/// Maps any action type back to its underlying [`TransitionId`].
+pub trait ActionTransition {
+    /// Underlying transition node fired by this action.
+    fn transition_id(&self) -> TransitionId;
+}
+
+impl ActionTransition for TransitionId {
+    fn transition_id(&self) -> TransitionId {
+        *self
+    }
+}
+
+impl<N: NetLike> TransitionSystem for N {
+    type State = N::State;
+    type Action = TransitionId;
+
+    fn enabled_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        self.enabled(state)
+    }
+
+    fn fire_action(&self, state: &Self::State, action: &Self::Action) -> Option<Self::State> {
+        self.fire(state, *action)
+    }
+
+    fn successor_action(&self, state: &Self::State, action: &Self::Action) -> Option<Self::State> {
+        self.successor(state, *action)
+    }
+}
+
 /// Search strategy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SearchStrategy {
@@ -176,28 +224,28 @@ impl Default for AnalysisConfig {
     }
 }
 
-/// A reachability graph over a net's states.
+/// A reachability graph over a system's states and actions (`A` defaults to [`TransitionId`]).
 #[derive(Clone, Debug)]
-pub struct ReachabilityGraph<S> {
+pub struct ReachabilityGraph<S, A = TransitionId> {
     pub states: Vec<S>,
-    pub edges: Vec<(usize, usize, TransitionId)>,
+    pub edges: Vec<(usize, usize, A)>,
     pub initial: usize,
-    /// Indices of states with no enabled transitions (candidate deadlocks).
+    /// Indices of states with no enabled actions (candidate deadlocks).
     pub blocked: Vec<usize>,
     pub truncated: bool,
     /// `preds[i]` is the edge that discovered state `i`; `None` for the initial
     /// state, which is what makes [`ReachabilityGraph::trace_to`] stop.
-    preds: Vec<Option<(usize, TransitionId)>>,
+    preds: Vec<Option<(usize, A)>>,
 }
 
-impl<S> ReachabilityGraph<S> {
+impl<S, A> ReachabilityGraph<S, A> {
     pub fn from_parts(
         states: Vec<S>,
-        edges: Vec<(usize, usize, TransitionId)>,
+        edges: Vec<(usize, usize, A)>,
         initial: usize,
         blocked: Vec<usize>,
         truncated: bool,
-        preds: Vec<Option<(usize, TransitionId)>>,
+        preds: Vec<Option<(usize, A)>>,
     ) -> Self {
         Self {
             states,
@@ -217,33 +265,50 @@ impl<S> ReachabilityGraph<S> {
         self.edges.len()
     }
 
-    /// The set of transitions that fired on any edge of the graph (used for
-    /// dead-transition detection).
-    pub fn fired_transitions(&self) -> HashSet<TransitionId> {
-        self.edges.iter().map(|(_, _, t)| *t).collect()
+    /// The set of actions that fired on any edge of the graph.
+    pub fn fired_actions(&self) -> HashSet<A>
+    where
+        A: Clone + Eq + Hash,
+    {
+        self.edges.iter().map(|(_, _, a)| a.clone()).collect()
     }
 
-    /// Reconstruct the firing sequence that reaches `target` from the initial
+    /// The set of transitions that fired on any edge of the graph (used for
+    /// dead-transition detection).
+    pub fn fired_transitions(&self) -> HashSet<TransitionId>
+    where
+        A: ActionTransition,
+    {
+        self.edges
+            .iter()
+            .map(|(_, _, a)| a.transition_id())
+            .collect()
+    }
+
+    /// Reconstruct the action sequence that reaches `target` from the initial
     /// state.
-    pub fn trace_to(&self, target: usize) -> Vec<TransitionId> {
+    pub fn trace_to(&self, target: usize) -> Vec<A>
+    where
+        A: Clone,
+    {
         let mut path = Vec::new();
         let mut current = target;
-        while let Some(&Some((parent, t))) = self.preds.get(current) {
-            path.push(t);
-            current = parent;
+        while let Some(Some((parent, a))) = self.preds.get(current) {
+            path.push(a.clone());
+            current = *parent;
         }
         path.reverse();
         path
     }
 }
 
-/// Explore the whole reachable state space from `initial`.
-pub fn explore<N: NetLike>(
-    net: &N,
-    initial: N::State,
+/// Explore the reachable state space of any action-generic [`TransitionSystem`].
+pub fn explore_ts<TS: TransitionSystem>(
+    sys: &TS,
+    initial: TS::State,
     config: &AnalysisConfig,
-) -> ReachabilityGraph<N::State> {
-    let mut explorer: Explorer<N> = Explorer::new(config.max_states);
+) -> ReachabilityGraph<TS::State, TS::Action> {
+    let mut explorer: Explorer<TS> = Explorer::new(config.max_states);
     let (init_idx, _) = explorer.insert(initial).unwrap();
     let mut pending = VecDeque::from([init_idx]);
 
@@ -252,19 +317,19 @@ pub fn explore<N: NetLike>(
         SearchStrategy::Dfs => pending.pop_back(),
     } {
         let state = explorer.states[idx].clone();
-        let enabled = net.enabled(&state);
+        let enabled = sys.enabled_actions(&state);
         if enabled.is_empty() {
             explorer.blocked.push(idx);
             continue;
         }
-        for transition in enabled {
-            let Some(next) = net.successor(&state, transition) else {
+        for action in enabled {
+            let Some(next) = sys.successor_action(&state, &action) else {
                 continue;
             };
             let Some((target, is_new)) = explorer.insert(next) else {
                 continue;
             };
-            explorer.record_edge(idx, target, transition, is_new);
+            explorer.record_edge(idx, target, action, is_new);
             if is_new {
                 pending.push_back(target);
             }
@@ -274,14 +339,23 @@ pub fn explore<N: NetLike>(
     explorer.finish()
 }
 
+/// Explore the whole reachable state space from `initial`.
+pub fn explore<N: NetLike>(
+    net: &N,
+    initial: N::State,
+    config: &AnalysisConfig,
+) -> ReachabilityGraph<N::State, TransitionId> {
+    explore_ts(net, initial, config)
+}
+
 /// Classify the blocked states of a graph into deadlock state indices using the
 /// caller-supplied predicate.
 ///
 /// For a net whose place kind implements [`PlaceRole`](crate::net::PlaceRole)
 /// the predicate is already written:
 /// [`Net::is_deadlock`](crate::net::Net::is_deadlock).
-pub fn find_deadlocks<S>(
-    graph: &ReachabilityGraph<S>,
+pub fn find_deadlocks<S, A>(
+    graph: &ReachabilityGraph<S, A>,
     is_deadlock: impl Fn(&S) -> bool,
 ) -> Vec<usize> {
     graph
@@ -321,9 +395,9 @@ pub fn conflict_sets<PK, TK, AK>(net: &Net<PK, TK, AK>) -> Vec<(TransitionId, Tr
 /// The transitions that never fired on any edge of `graph`, in id order.
 ///
 /// Callers that group transitions into families can fold the returned IDs afterwards.
-pub fn unfired_transitions<PK, TK, AK, S>(
+pub fn unfired_transitions<PK, TK, AK, S, A: ActionTransition>(
     net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S>,
+    graph: &ReachabilityGraph<S, A>,
 ) -> Vec<TransitionId> {
     let fired = graph.fired_transitions();
     let mut dead: Vec<TransitionId> = net
@@ -363,17 +437,17 @@ pub struct Counterexample<S> {
     pub final_state: S,
 }
 
-struct Explorer<N: NetLike> {
+struct Explorer<TS: TransitionSystem> {
     max_states: usize,
-    states: Vec<N::State>,
-    seen: FxHashMap<N::State, usize>,
-    edges: Vec<(usize, usize, TransitionId)>,
-    preds: Vec<Option<(usize, TransitionId)>>,
+    states: Vec<TS::State>,
+    seen: FxHashMap<TS::State, usize>,
+    edges: Vec<(usize, usize, TS::Action)>,
+    preds: Vec<Option<(usize, TS::Action)>>,
     blocked: Vec<usize>,
     truncated: bool,
 }
 
-impl<N: NetLike> Explorer<N> {
+impl<TS: TransitionSystem> Explorer<TS> {
     fn new(max_states: usize) -> Self {
         Self {
             max_states,
@@ -389,7 +463,7 @@ impl<N: NetLike> Explorer<N> {
     /// Look `state` up, adding it if it is new. Most successors are states
     /// already seen, so the lookup comes first and only a new state is cloned
     /// into the table.
-    fn insert(&mut self, state: N::State) -> Option<(usize, bool)> {
+    fn insert(&mut self, state: TS::State) -> Option<(usize, bool)> {
         if let Some(&idx) = self.seen.get(&state) {
             return Some((idx, false));
         }
@@ -408,14 +482,14 @@ impl<N: NetLike> Explorer<N> {
     /// discovered through it. Only a newly discovered state gets one: an edge
     /// back into the initial state must not give the root a parent, or
     /// `trace_to` would walk that cycle forever.
-    fn record_edge(&mut self, src: usize, dst: usize, t: TransitionId, is_new: bool) {
-        self.edges.push((src, dst, t));
+    fn record_edge(&mut self, src: usize, dst: usize, action: TS::Action, is_new: bool) {
+        self.edges.push((src, dst, action.clone()));
         if is_new {
-            self.preds[dst] = Some((src, t));
+            self.preds[dst] = Some((src, action));
         }
     }
 
-    fn finish(self) -> ReachabilityGraph<N::State> {
+    fn finish(self) -> ReachabilityGraph<TS::State, TS::Action> {
         ReachabilityGraph {
             states: self.states,
             edges: self.edges,

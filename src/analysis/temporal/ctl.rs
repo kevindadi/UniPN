@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 
-use crate::analysis::ReachabilityGraph;
+use crate::analysis::{ActionTransition, ReachabilityGraph};
 
 use super::ast::{CtlFormula, LassoTrace, TemporalCheckResult};
 use super::explain::explain_ctl;
@@ -70,8 +70,8 @@ pub fn check_ctl_graph<A>(
 /// Convenience wrapper checking a CTL formula over a [`ReachabilityGraph`].
 ///
 /// Edge tags in any returned [`LassoTrace`] are `TransitionId::index()`.
-pub fn check_ctl<S, A>(
-    graph: &ReachabilityGraph<S>,
+pub fn check_ctl<S, Act: ActionTransition, A>(
+    graph: &ReachabilityGraph<S, Act>,
     formula: &CtlFormula<A>,
     eval_atom: impl Fn(&S, &A) -> bool,
     fmt_atom: impl Fn(&A) -> String,
@@ -79,7 +79,7 @@ pub fn check_ctl<S, A>(
     let edges: Vec<(usize, usize, usize)> = graph
         .edges
         .iter()
-        .map(|&(src, dst, t)| (src, dst, t.index()))
+        .map(|(src, dst, a)| (*src, *dst, a.transition_id().index()))
         .collect();
     check_ctl_graph(
         graph.states.len(),

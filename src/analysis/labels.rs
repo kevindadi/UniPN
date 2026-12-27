@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::analysis::ReachabilityGraph;
+use crate::analysis::{ActionTransition, ReachabilityGraph};
 use crate::net::{Marking, Net, Place, PlaceId, Transition, TransitionId};
 
 /// Group items by label, in order of first appearance.
@@ -84,12 +84,13 @@ where
 ///
 /// On a truncated graph a label can look dead only because the exploration
 /// stopped before reaching it; check [`ReachabilityGraph::truncated`].
-pub fn unfired_labels<PK, TK, AK, S, L, I>(
+pub fn unfired_labels<PK, TK, AK, S, A, L, I>(
     net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S>,
+    graph: &ReachabilityGraph<S, A>,
     labels: impl Fn(&Transition<TK>) -> I,
 ) -> Vec<(L, Vec<TransitionId>)>
 where
+    A: ActionTransition,
     L: Clone + Eq + Hash,
     I: IntoIterator<Item = L>,
 {
@@ -197,9 +198,9 @@ impl<L: Eq + Hash> LabelCounts<'_, L> {
 /// firing sequence. Works for any state that exposes a marking, so for P/T,
 /// labeled, and CVN graphs alike. Over a truncated graph an empty answer
 /// proves nothing.
-pub fn states_where<PK, TK, AK, S, L, I>(
+pub fn states_where<PK, TK, AK, S, A, L, I>(
     net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S>,
+    graph: &ReachabilityGraph<S, A>,
     labels: impl Fn(&Place<PK>) -> I,
     predicate: impl Fn(&LabelCounts<'_, L>) -> bool,
 ) -> Vec<usize>
