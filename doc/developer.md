@@ -103,7 +103,7 @@ doc/
 - Property & differential testing (`proptest` dev-dependency only):
   - `tests/prop_algorithms.rs`: POR vs full exploration, Farkas P-/T-semiflow algebra and behavioral invariance, stuttering refinement reflexivity/stutter-invariance/transitivity/witness replay, Kleene three-valued guard monotonicity, DBM normalization idempotence, and untimed SCG equivalence.
   - `tests/prop_codecs_and_degradation.rs`: arbitrary-input codec panic-freedom + `validate()` postcondition, lossless `JsonCodec` round-trips, forgetful-functor validity, and priority relaxation over-approximation soundness.
-- Coverage-guided fuzzing (`fuzz/` standalone workspace, Linux CI in `.github/workflows/ci.yml`):
+- Coverage-guided fuzzing (`fuzz/` standalone workspace for local Linux/nightly runs):
   - `cargo +nightly fuzz run fuzz_xml`
   - `cargo +nightly fuzz run fuzz_codecs`
   - `cargo +nightly fuzz run fuzz_net_engines`
