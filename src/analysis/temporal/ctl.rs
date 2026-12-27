@@ -5,7 +5,7 @@ use crate::analysis::{ActionTransition, ReachabilityGraph};
 use super::ast::{CtlFormula, LassoTrace, TemporalCheckResult};
 use super::explain::explain_ctl;
 use super::graph::KripkeGraph;
-use super::vacuity::collect_ctl_antecedents;
+use super::vacuity::{AntecedentScope, collect_ctl_antecedents};
 
 // ──────────────────── CTL Model Checker ────────────────────
 
@@ -35,13 +35,13 @@ pub fn check_ctl_graph<A>(
 
     let mut vacuous_antecedents = Vec::new();
     if satisfied {
-        let reachable = graph.reachable_from(initial);
         let mut antecedents = Vec::new();
         collect_ctl_antecedents(formula, &mut antecedents);
         let mut seen_labels = HashSet::new();
-        for ant in antecedents {
+        for (ant, scope) in antecedents {
+            let scope_mask = states_at_scope(&graph, initial, scope);
             let ant_sat = eval_ctl(&graph, ant, &eval_atom);
-            let ever_holds = (0..num_states).any(|s| reachable[s] && ant_sat[s]);
+            let ever_holds = (0..num_states).any(|s| scope_mask[s] && ant_sat[s]);
             if !ever_holds {
                 let text = explain_ctl(ant, &fmt_atom);
                 if seen_labels.insert(text.clone()) {
@@ -65,6 +65,50 @@ pub fn check_ctl_graph<A>(
         vacuous_antecedents,
         trace,
     }
+}
+
+fn states_at_scope(graph: &KripkeGraph, initial: usize, scope: AntecedentScope) -> Vec<bool> {
+    let n = graph.num_states;
+    let depth = match scope {
+        AntecedentScope::ExactStep(k) | AntecedentScope::FromStep(k) => k,
+    };
+    let mut frontier = vec![false; n];
+    if initial >= n {
+        return frontier;
+    }
+    frontier[initial] = true;
+    for _ in 0..depth {
+        let mut next = vec![false; n];
+        for (s, &active) in frontier.iter().enumerate() {
+            if active {
+                for &dst in &graph.succ_unique[s] {
+                    next[dst] = true;
+                }
+            }
+        }
+        if next == frontier {
+            break;
+        }
+        frontier = next;
+    }
+    if matches!(scope, AntecedentScope::ExactStep(_)) {
+        return frontier;
+    }
+    let mut reachable = frontier.clone();
+    let mut queue: VecDeque<usize> = frontier
+        .iter()
+        .enumerate()
+        .filter_map(|(s, &active)| active.then_some(s))
+        .collect();
+    while let Some(u) = queue.pop_front() {
+        for &v in &graph.succ_unique[u] {
+            if !reachable[v] {
+                reachable[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    reachable
 }
 
 /// Convenience wrapper checking a CTL formula over a [`ReachabilityGraph`].

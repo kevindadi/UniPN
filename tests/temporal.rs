@@ -620,3 +620,79 @@ fn check_ctl_and_ltl_wrappers_on_petri_net() {
     assert!(ltl_res.satisfied);
     assert!(!ltl_res.vacuous);
 }
+
+#[test]
+fn scoped_vacuity_checks_initial_next_and_future_positions() {
+    // 2-state graph: 0 (r) -> 1 (p) [sink]. `q` holds nowhere.
+    let edges = [(0, 1, 1)];
+    let eval = |s: usize, a: &String| (s == 0 && a == "r") || (s == 1 && a == "p");
+    let fmt = |a: &String| a.clone();
+
+    // Top-level implication: p only holds at 1, not at initial state 0.
+    let ctl_top = CtlFormula::Implies {
+        lhs: Box::new(ctl_atom("p")),
+        rhs: Box::new(ctl_atom("q")),
+    };
+    let ltl_top = LtlFormula::Implies {
+        lhs: Box::new(ltl_atom("p")),
+        rhs: Box::new(ltl_atom("q")),
+    };
+    let r_ctl_top = check_ctl_graph(2, 0, &edges, &ctl_top, eval, fmt);
+    assert!(r_ctl_top.satisfied && r_ctl_top.vacuous);
+    assert_eq!(r_ctl_top.vacuous_antecedents, vec!["p".to_owned()]);
+    let r_ltl_top = check_ltl_graph(2, 0, &edges, &ltl_top, &[], eval, fmt);
+    assert!(r_ltl_top.satisfied && r_ltl_top.vacuous);
+    assert_eq!(r_ltl_top.vacuous_antecedents, vec!["p".to_owned()]);
+
+    // AX / X implication: r only holds at 0, never at step 1 (state 1).
+    let ctl_next = CtlFormula::Ax {
+        arg: Box::new(CtlFormula::Implies {
+            lhs: Box::new(ctl_atom("r")),
+            rhs: Box::new(ctl_atom("q")),
+        }),
+    };
+    let ltl_next = LtlFormula::Next {
+        arg: Box::new(LtlFormula::Implies {
+            lhs: Box::new(ltl_atom("r")),
+            rhs: Box::new(ltl_atom("q")),
+        }),
+    };
+    let r_ctl_next = check_ctl_graph(2, 0, &edges, &ctl_next, eval, fmt);
+    assert!(r_ctl_next.satisfied && r_ctl_next.vacuous);
+    assert_eq!(r_ctl_next.vacuous_antecedents, vec!["r".to_owned()]);
+    let r_ltl_next = check_ltl_graph(2, 0, &edges, &ltl_next, &[], eval, fmt);
+    assert!(r_ltl_next.satisfied && r_ltl_next.vacuous);
+    assert_eq!(r_ltl_next.vacuous_antecedents, vec!["r".to_owned()]);
+
+    // AG AX / G X implication: r never holds at any step depth >= 1.
+    let ctl_ag_ax = CtlFormula::Ag {
+        arg: Box::new(ctl_next),
+    };
+    let ltl_g_x = LtlFormula::Always {
+        arg: Box::new(ltl_next),
+    };
+    let r_ctl_ag_ax = check_ctl_graph(2, 0, &edges, &ctl_ag_ax, eval, fmt);
+    assert!(r_ctl_ag_ax.satisfied && r_ctl_ag_ax.vacuous);
+    assert_eq!(r_ctl_ag_ax.vacuous_antecedents, vec!["r".to_owned()]);
+    let r_ltl_g_x = check_ltl_graph(2, 0, &edges, &ltl_g_x, &[], eval, fmt);
+    assert!(r_ltl_g_x.satisfied && r_ltl_g_x.vacuous);
+    assert_eq!(r_ltl_g_x.vacuous_antecedents, vec!["r".to_owned()]);
+
+    // Non-vacuous AX / X implication: p holds at step 1 (state 1).
+    let ctl_non_vac = CtlFormula::Ax {
+        arg: Box::new(CtlFormula::Implies {
+            lhs: Box::new(ctl_atom("p")),
+            rhs: Box::new(CtlFormula::True),
+        }),
+    };
+    let ltl_non_vac = LtlFormula::Next {
+        arg: Box::new(LtlFormula::Implies {
+            lhs: Box::new(ltl_atom("p")),
+            rhs: Box::new(LtlFormula::True),
+        }),
+    };
+    let r_ctl_nv = check_ctl_graph(2, 0, &edges, &ctl_non_vac, eval, fmt);
+    assert!(r_ctl_nv.satisfied && !r_ctl_nv.vacuous);
+    let r_ltl_nv = check_ltl_graph(2, 0, &edges, &ltl_non_vac, &[], eval, fmt);
+    assert!(r_ltl_nv.satisfied && !r_ltl_nv.vacuous);
+}

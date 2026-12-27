@@ -6,11 +6,11 @@
 //!   thread-local steps (no shared-resource access, no cross-thread enable/disable).
 //! - **Invisibility (C2)**: Strict subsets only fire steps invisible to active
 //!   CTL/LTL-X atomic propositions.
-//! - **Cycle proviso (C3)**: When every successor of a candidate strict subset
-//!   is already visited/on-stack (`proviso_satisfied == false`), fall back to the
-//!   full enabled set so no enabled transition can be starved along a cycle.
+//! - **Cycle proviso (C3)**: Prevents infinite postponement along cycles. In
+//!   DFS, no successor of a strict subset may be on the current search stack;
+//!   in BFS, every successor of a strict subset must be fresh (unvisited).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
 
 /// Independence & visibility summary for one enabled transition at a state.
@@ -78,10 +78,10 @@ pub struct AmpleSelection {
 
 /// Select an ample subset of `enabled` transitions.
 ///
-/// The caller supplies `cycle_proviso_ok(&candidate_indices)` returning `true`
-/// iff at least one successor produced by `candidate_indices` leads to a fresh
-/// (unvisited) state, guaranteeing condition **C3** (no infinite postponement
-/// along cycles).
+/// The caller supplies `cycle_proviso_ok(&candidate_indices)` enforcing
+/// condition **C3** (no infinite postponement along cycles — in DFS, no
+/// candidate successor is on-stack; in BFS, every candidate successor is
+/// unvisited).
 pub fn select_ample_indices(
     enabled: &[PorActionSig],
     cycle_proviso_ok: impl Fn(&[usize]) -> bool,
@@ -155,6 +155,15 @@ pub fn explore_por<P: PorSystem>(
     max_states: usize,
     enable_por: bool,
 ) -> PorGraph<P::State, P::Label> {
+    if max_states == 0 {
+        return PorGraph {
+            states: Vec::new(),
+            edges: Vec::new(),
+            deadlocks: Vec::new(),
+            truncated: true,
+        };
+    }
+
     let init = system.initial();
     let mut states = vec![init.clone()];
     let mut seen: HashMap<P::State, usize> = HashMap::new();
@@ -179,8 +188,8 @@ pub fn explore_por<P: PorSystem>(
         let selected_indices: Vec<usize> = if enable_por {
             let sigs: Vec<PorActionSig> = enabled.iter().map(|(_, sig, _)| sig.clone()).collect();
             select_ample_indices(&sigs, |cand| {
-                // C3: at least one candidate successor must not already be in `seen`.
-                cand.iter().any(|&i| !seen.contains_key(&enabled[i].2))
+                // C3 (BFS): every candidate successor must be unvisited (`!seen`).
+                cand.iter().all(|&i| !seen.contains_key(&enabled[i].2))
             })
             .indices
         } else {
@@ -203,7 +212,6 @@ pub fn explore_por<P: PorSystem>(
         }
     }
 
-    let _ = HashSet::<usize>::new(); // keeps import clean if extended
     PorGraph {
         states,
         edges,
@@ -344,5 +352,90 @@ mod tests {
             reduced.states.iter().any(|s| s.completed == 1),
             "Cycle Proviso C3 failed: Thread 1 was starved by Thread 0's local spin"
         );
+    }
+
+    #[test]
+    fn bfs_cycle_proviso_rejects_partial_seen_candidate_preserving_ltl_x() {
+        struct PartialSeenSys;
+        impl PorSystem for PartialSeenSys {
+            type State = (u8, u8);
+            type Label = u8;
+
+            fn initial(&self) -> Self::State {
+                (0, 0)
+            }
+
+            fn enabled(&self, &(pc0, pc1): &Self::State) -> Vec<(u8, PorActionSig, (u8, u8))> {
+                let mut out = Vec::new();
+                match pc0 {
+                    0 => out.push((0, PorActionSig::local(0, false), (1, pc1))),
+                    1 => {
+                        // One transition revisits (0, pc1) (already seen), the other advances to (2, pc1).
+                        out.push((1, PorActionSig::local(0, false), (0, pc1)));
+                        out.push((2, PorActionSig::local(0, false), (2, pc1)));
+                    }
+                    2 => out.push((3, PorActionSig::local(0, true), (3, pc1))),
+                    _ => {}
+                }
+                if pc1 == 0 {
+                    out.push((4, PorActionSig::local(1, true), (pc0, 1)));
+                }
+                out
+            }
+        }
+
+        let full = explore_por(&PartialSeenSys, 100, false);
+        let reduced = explore_por(&PartialSeenSys, 100, true);
+        assert!(!full.truncated);
+        assert!(!reduced.truncated);
+
+        // LTL-X: F(q) -> F(a) where q := (pc1 == 1) and a := (pc0 == 3).
+        // Because Thread 0 can cycle 0 <-> 1 after Thread 1 sets pc1 = 1, the formula is FALSE.
+        let prop = LtlFormula::Implies {
+            lhs: Box::new(LtlFormula::Eventually {
+                arg: Box::new(LtlFormula::Atom { atom: "q" }),
+            }),
+            rhs: Box::new(LtlFormula::Eventually {
+                arg: Box::new(LtlFormula::Atom { atom: "a" }),
+            }),
+        };
+        let eval_on = |g: &PorGraph<(u8, u8), u8>| {
+            let edges: Vec<(usize, usize, usize)> = g
+                .edges
+                .iter()
+                .enumerate()
+                .map(|(tag, &(u, v, _))| (u, v, tag))
+                .collect();
+            check_ltl_graph(
+                g.states.len(),
+                0,
+                &edges,
+                &prop,
+                &[],
+                |s, atom| match *atom {
+                    "q" => g.states[s].1 == 1,
+                    "a" => g.states[s].0 == 3,
+                    _ => false,
+                },
+                |atom| (*atom).to_string(),
+            )
+            .satisfied
+        };
+        assert!(!eval_on(&full));
+        assert!(!eval_on(&reduced));
+    }
+
+    #[test]
+    fn explore_por_max_states_zero_returns_empty_truncated() {
+        let sys = MultiThreadBench {
+            n_threads: 2,
+            local_steps: 1,
+            spin_thread0: false,
+        };
+        let graph = explore_por(&sys, 0, true);
+        assert!(graph.states.is_empty());
+        assert!(graph.edges.is_empty());
+        assert!(graph.deadlocks.is_empty());
+        assert!(graph.truncated);
     }
 }

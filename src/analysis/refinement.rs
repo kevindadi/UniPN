@@ -225,17 +225,18 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
         }
     }
 
-    // 5. Greatest fixed-point weak simulation `R ⊆ S_impl × S_spec`.
+    // 5. Greatest fixed-point weak simulation `R ⊆ S_impl × S_spec` (synchronous Jacobi rounds).
     let mut sim = vec![true; r_impl * r_spec];
     let mut elim_round = vec![0usize; r_impl * r_spec];
     let mut round = 0usize;
     loop {
         round += 1;
+        let prev_sim = sim.clone();
         let mut changed = false;
         for (u, adj_u) in impl_adj_unique.iter().enumerate() {
             let row = u * r_spec;
             for v in 0..r_spec {
-                if !sim[row + v] {
+                if !prev_sim[row + v] {
                     continue;
                 }
                 let mut ok = true;
@@ -244,9 +245,9 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
                     let matched = match lbl_opt {
                         None => spec_tau_star[v]
                             .iter()
-                            .any(|&v_next| sim[next_row + v_next]),
+                            .any(|&v_next| prev_sim[next_row + v_next]),
                         Some(lbl) => spec_weak_step[v].get(&lbl).is_some_and(|targets| {
-                            targets.iter().any(|&v_next| sim[next_row + v_next])
+                            targets.iter().any(|&v_next| prev_sim[next_row + v_next])
                         }),
                     };
                     if !matched {
@@ -478,7 +479,10 @@ fn extract_distinguishing_witness<L: Clone>(
     let mut cur_u = 0usize;
     let mut cur_v = 0usize;
     let mut guard = 0usize;
-    let max_steps = impl_compact_to_orig.len() + 1;
+    let max_steps = impl_compact_to_orig
+        .len()
+        .saturating_mul(r_spec)
+        .saturating_add(1);
 
     while guard < max_steps && !sim[cur_u * r_spec + cur_v] {
         guard += 1;

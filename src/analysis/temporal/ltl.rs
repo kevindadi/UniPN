@@ -6,7 +6,7 @@ use super::ast::{FairnessConstraint, LassoTrace, LtlFormula, TemporalCheckResult
 use super::explain::explain_ltl;
 use super::gba::find_accepting_lasso_for_nnf;
 use super::graph::KripkeGraph;
-use super::vacuity::collect_ltl_antecedents;
+use super::vacuity::{AntecedentScope, collect_ltl_antecedents};
 
 // ──────────────────── LTL Model Checker (GBA + Streett SCC) ────────────────────
 
@@ -63,9 +63,10 @@ pub fn check_ltl_graph<A>(
     let mut vacuous_antecedents = Vec::new();
     let mut seen_labels = HashSet::new();
 
-    for ant in antecedents {
+    for (ant, scope) in antecedents {
         let has_witness =
-            find_eventually_witness(&graph, initial, ant, &fairness_eval, &eval_atom).is_some();
+            find_scoped_antecedent_witness(&graph, initial, ant, scope, &fairness_eval, &eval_atom)
+                .is_some();
         if !has_witness {
             let text = explain_ltl(ant, &[], &fmt_atom);
             if seen_labels.insert(text.clone()) {
@@ -108,16 +109,26 @@ pub fn check_ltl<S, Act: ActionTransition, A>(
     )
 }
 
-fn find_eventually_witness<A>(
+fn find_scoped_antecedent_witness<A>(
     graph: &KripkeGraph,
     initial: usize,
     antecedent: &LtlFormula<A>,
+    scope: AntecedentScope,
     fairness: &FairnessEval,
     eval_atom: &impl Fn(usize, &A) -> bool,
 ) -> Option<LassoTrace> {
     let mut interner = AtomInterner::new(graph.num_states);
     let inner = ltl_to_nnf(antecedent, false, &mut interner, eval_atom);
-    let nnf = Nnf::until(Nnf::True, inner);
+    let mut nnf = match scope {
+        AntecedentScope::ExactStep(_) => inner,
+        AntecedentScope::FromStep(_) => Nnf::until(Nnf::True, inner),
+    };
+    let depth = match scope {
+        AntecedentScope::ExactStep(k) | AntecedentScope::FromStep(k) => k,
+    };
+    for _ in 0..depth {
+        nnf = Nnf::next(nnf);
+    }
     find_accepting_lasso_for_nnf(graph, initial, &nnf, &interner.tables, fairness)
 }
 
