@@ -100,6 +100,14 @@ fuzz_target!(|data: &[u8]| {
         },
         unipn::HigherOrderConfig::default(),
     );
+    let _ = model.explore_timed_higher_order(
+        &AnalysisConfig {
+            max_states: 64,
+            ..AnalysisConfig::default()
+        },
+        unipn::HigherOrderConfig::default(),
+        unipn::analysis::tpn::NewlyEnabled::Atomic,
+    );
     let _ = model.instantiate(&std::collections::BTreeMap::new());
     let limits = FarkasLimits { max_rows: 1024 };
     let _ = p_semiflows(&model.net, limits);

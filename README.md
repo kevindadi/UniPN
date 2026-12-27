@@ -11,7 +11,7 @@ It intentionally implements **no tool-specific Petri-net frontends** (no dedicat
 - **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML, plus an optional lossless **`JsonCodec`** (`unipn-model/2`, feature `json`) and structural validator (`UniversalModel::validate`).
 - **Versioned JSON envelopes** (`UnipnJsonEnvelope`, `UnipnReportEnvelope`): schema-tagged model (`unipn-model/2`) and analysis report (`unipn-report/1`) serialization with zero extra default runtime dependencies.
 - **Pluggable verification backends** (`PnBackend`, `BuiltinLpnBackend`, `BuiltinHigherOrderBackend`) with witness ID resolution back to caller provenance.
-- **Net-agnostic analysis engines** (`analysis`): action-generic `TransitionSystem` / `explore_ts`, reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, native DPN/numeric-token CPN execution (`HigherOrderNetView`), and optional dense-time DBM state-class graphs (`timed` feature).
+- **Net-agnostic analysis engines** (`analysis`): action-generic `TransitionSystem` / `explore_ts`, reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, native DPN/numeric-token CPN execution (`HigherOrderNetView`), and optional dense-time DBM state-class graphs (`timed` feature, including joint `Time + Data/Color` via `TimedStateClass` / `explore_timed_higher_order`).
 
 ## Usage
 
@@ -58,6 +58,7 @@ Runnable, self-checking examples under `examples/` cover every model profile and
 | [`gtspn_stochastic.rs`](examples/gtspn_stochastic.rs) | `Pt \| Labeled \| Priority \| Time \| ArcTime \| Stochastic` | `cargo run --example gtspn_stochastic` |
 | [`dpn_data_petri_net.rs`](examples/dpn_data_petri_net.rs) | `Pt \| Labeled \| Data` | `cargo run --example dpn_data_petri_net` |
 | [`cpn_numeric_tokens.rs`](examples/cpn_numeric_tokens.rs) | `Pt \| ExtendedArcs \| Labeled \| Color \| Data` | `cargo run --example cpn_numeric_tokens` |
+| [`timed_dpn_cpn.rs`](examples/timed_dpn_cpn.rs) | `Pt \| ExtendedArcs \| Labeled \| Time \| Color \| Data` (joint DBM SCG) | `cargo run --example timed_dpn_cpn` |
 | [`parametric_net.rs`](examples/parametric_net.rs) | `Pt \| Labeled \| Time \| Parametric` | `cargo run --example parametric_net` |
 | [`interchange_json_and_codecs.rs`](examples/interchange_json_and_codecs.rs) | Multi-profile `unipn-model/2` JSON + all 6 codecs | `cargo run --features json --example interchange_json_and_codecs` |
 

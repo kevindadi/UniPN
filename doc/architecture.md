@@ -87,4 +87,4 @@ External tool interoperability lives behind two traits and versioned envelopes:
 - **`temporal`**: CTL fixpoint checking, GBA-based fair-LTL checking, non-vacuity checks, and counterexample explanations.
 - **`refinement`**: stuttering simulation checking with deadlock and lock-divergence guards.
 - **`obligations`**: abstract `ObligationStateView` contract decoupling temporal bug checks (`BugKind`) from any specific state representation.
-- **`tpn`** (feature `timed`): Merlin-Farber dense-time DBM state-class graph operating directly on `UniversalNet` via `UniversalModel::to_timed_skeleton`.
+- **`tpn`** (feature `timed`): shared canonical DBM `FiringDomain<K>` backing both classical Merlin-Farber `StateClass` (`to_timed_skeleton`) and generic `TimedStateClass<S, K>` / `TimedHigherOrderSpace` (`HigherOrderStateClass` with binding-level `FiredMode` clocks for joint `Time + Data/Color` exploration, also invoked natively by `BuiltinHigherOrderBackend`).

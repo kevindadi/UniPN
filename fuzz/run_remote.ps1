@@ -50,7 +50,7 @@ $NoCargoProxyFlag = if ($NoCargoProxy) { '1' } else { '0' }
 
 try {
     Write-Host "[remote-fuzz] Packing UniPN sources from $RepoRoot ..."
-    & tar -czf $TmpTar -C $RepoRoot Cargo.toml src tests fuzz/Cargo.toml fuzz/fuzz_targets
+    & tar -czf $TmpTar -C $RepoRoot Cargo.toml src tests examples fuzz/Cargo.toml fuzz/fuzz_targets
     if ($LASTEXITCODE -ne 0) {
         throw "tar failed with exit code $LASTEXITCODE"
     }
@@ -85,7 +85,7 @@ if [ '$NoCargoProxyFlag' = '1' ]; then
 fi
 
 cd '$ResolvedDir'
-rm -rf src tests fuzz/fuzz_targets
+rm -rf src tests examples fuzz/fuzz_targets
 tar -xzf .sync.tar.gz
 rm -f .sync.tar.gz
 

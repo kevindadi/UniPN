@@ -278,6 +278,8 @@ fn parametric_model_instantiates_into_higher_order_and_timed_verification() {
     let bound = backend.verify(&concrete, &QuerySpec::PlaceBound { place: p_done });
     assert_eq!(bound.verdict, BackendVerdict::Satisfied);
     assert_eq!(bound.summary, "max_tokens=2");
+    #[cfg(feature = "timed")]
+    assert!(bound.degradations.is_exact());
 
     #[cfg(feature = "timed")]
     {
@@ -310,4 +312,264 @@ fn clamping_over_capacity_broadcast_matches_universal_net() {
     let ho_set: std::collections::BTreeSet<_> = ho.states.iter().map(|s| s.count_marking()).collect();
     assert_eq!(ho_set, disc_set);
     assert!(ho.states.iter().any(|s| s.marking[target].total_count() == 1));
+}
+
+#[cfg(feature = "timed")]
+#[test]
+fn timed_dpn_joint_exploration_beats_separate_abstractions() {
+    use unipn::analysis::tpn::{NewlyEnabled, state_class_graph};
+    use unipn::ApproximationKind;
+
+    let mut b = UniversalBuilder::new();
+    let p_fast = b.add_marked_place(
+        "p_fast",
+        UniversalPlace::labeled("Fast").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        1,
+    );
+    let p_slow = b.add_marked_place(
+        "p_slow",
+        UniversalPlace::labeled("Slow").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        1,
+    );
+    let p_done = b.add_marked_place(
+        "p_done",
+        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let p_bad = b.add_marked_place(
+        "p_bad",
+        UniversalPlace::labeled("Bad").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+
+    // Fast path fires in [1, 2] and sets data variable `flag = 1`.
+    let mut set_flag = VarUpdate::new();
+    set_flag.insert("flag".into(), Expr::const_int(1));
+    let t_fast = b.add_transition(
+        "fast",
+        UniversalTransition::labeled("fast")
+            .with_timing(TimingSpec::interval(Interval::closed(1, 2)))
+            .with_data(TransitionDataSpec::default().with_update(set_flag)),
+    );
+    // Slow timeout fires in [5, 6] only while `flag == 0`.
+    let t_bad = b.add_transition(
+        "timeout_bad",
+        UniversalTransition::labeled("timeout_bad")
+            .with_timing(TimingSpec::interval(Interval::closed(5, 6)))
+            .with_data(TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("flag")),
+                rhs: Box::new(Expr::const_int(0)),
+            })),
+    );
+    // Safe completion fires in [5, 6] when `flag == 1`.
+    let t_ok = b.add_transition(
+        "finish_ok",
+        UniversalTransition::labeled("finish_ok")
+            .with_timing(TimingSpec::interval(Interval::closed(5, 6)))
+            .with_data(TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("flag")),
+                rhs: Box::new(Expr::const_int(1)),
+            })),
+    );
+
+    b.add_input(p_fast, t_fast, 1);
+    b.add_input(p_slow, t_bad, 1);
+    b.add_output(t_bad, p_bad, 1);
+    b.add_input(p_slow, t_ok, 1);
+    b.add_output(t_ok, p_done, 1);
+
+    let mut store = DataStoreSpec::new();
+    store.init_vars.insert("flag".into(), DataVal::int(0));
+    store.domains.insert("flag".into(), (0, 1));
+    let model = b.build_model().with_data_store(store);
+
+    // Joint Time + Data SCG proves `bad` unreachable and deadlock-free exactly.
+    let joint = model
+        .explore_timed_higher_order(
+            &AnalysisConfig::default(),
+            HigherOrderConfig::default(),
+            NewlyEnabled::Atomic,
+        )
+        .unwrap();
+    assert!(!joint.states.iter().any(|sc| sc.state.marking[p_bad].total_count() > 0));
+    assert!(joint.states.iter().any(|sc| sc.state.marking[p_done].total_count() > 0));
+
+    let backend = BuiltinHigherOrderBackend::default();
+    let dl = backend.verify(&model, &QuerySpec::DeadlockFreedom);
+    assert_eq!(dl.verdict, BackendVerdict::Satisfied);
+    assert!(dl.degradations.is_exact());
+
+    let reach_bad = backend.verify(
+        &model,
+        &QuerySpec::ReachableMarking {
+            required_tokens: BTreeMap::from([(p_bad, 1)]),
+        },
+    );
+    assert_eq!(reach_bad.verdict, BackendVerdict::Violated);
+    assert!(reach_bad.degradations.is_exact());
+
+    // Separate abstractions both over-approximate and spuriously reach `bad`.
+    let (untimed, time_deg) = model.forget_timing();
+    assert_eq!(time_deg.overall_kind(), ApproximationKind::OverApprox);
+    let untimed_g = untimed
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert!(untimed_g.states.iter().any(|s| s.marking[p_bad].total_count() > 0));
+
+    let (skel, skel_deg) = model.to_timed_skeleton();
+    assert_eq!(skel_deg.overall_kind(), ApproximationKind::OverApprox);
+    let skel_g = state_class_graph(
+        &skel.net,
+        skel.initial_count_marking().unwrap(),
+        Default::default(),
+        &AnalysisConfig::default(),
+    )
+    .unwrap();
+    assert!(skel_g.states.iter().any(|sc| sc.marking.tokens(p_bad) > 0));
+}
+
+#[cfg(feature = "timed")]
+#[test]
+fn timed_cpn_binding_level_clocks_and_intermediate_vs_atomic() {
+    use unipn::analysis::tpn::{NewlyEnabled, TimedHigherOrderSpace};
+
+    let mut b = UniversalBuilder::new();
+    let p_in = b.add_bag_place(
+        "p_in",
+        UniversalPlace::labeled("In")
+            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
+            .with_color_sort(ColorSort::Int { domain: Some((0, 10)) }),
+        TokenBag::from_tokens([DataVal::int(2), DataVal::int(5)]),
+    );
+    let p_out = b.add_marked_place(
+        "p_out",
+        UniversalPlace::labeled("Out").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let t_proc = b.add_timed_transition(
+        "proc",
+        "proc",
+        TimingSpec::interval(Interval::closed(1, 3)),
+    );
+    b.add_arc(
+        p_in,
+        t_proc,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::bind("x")],
+            ..Default::default()
+        }),
+    );
+    b.add_arc(
+        p_out,
+        t_proc,
+        ArcDir::Output,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            output_terms: vec![TokenOutputTerm::single(Expr::BinOp {
+                op: Op::Mul,
+                lhs: Box::new(Expr::var("x")),
+                rhs: Box::new(Expr::const_int(2)),
+            })],
+            ..Default::default()
+        }),
+    );
+    let model = b.build_model();
+
+    let space = TimedHigherOrderSpace::new(
+        &model,
+        HigherOrderConfig::default(),
+        NewlyEnabled::Atomic,
+    )
+    .unwrap();
+    let init = space.initial_class().unwrap();
+    assert_eq!(init.instances().len(), 2);
+    for mode in init.instances() {
+        assert_eq!(init.firing_interval(mode), Some(Interval::closed(1, 3)));
+    }
+
+    let atomic = model
+        .explore_timed_higher_order(
+            &AnalysisConfig::default(),
+            HigherOrderConfig::default(),
+            NewlyEnabled::Atomic,
+        )
+        .unwrap();
+    let inter = model
+        .explore_timed_higher_order(
+            &AnalysisConfig::default(),
+            HigherOrderConfig::default(),
+            NewlyEnabled::Intermediate,
+        )
+        .unwrap();
+    assert!(atomic.states.iter().any(|sc| {
+        sc.state.marking[p_out].contains(&DataVal::int(4), 1)
+            && sc.state.marking[p_out].contains(&DataVal::int(10), 1)
+    }));
+    assert!(inter.states.iter().any(|sc| {
+        sc.state.marking[p_out].contains(&DataVal::int(4), 1)
+            && sc.state.marking[p_out].contains(&DataVal::int(10), 1)
+    }));
+
+    // Verify Intermediate resets a conflicting transition that re-enables itself via output.
+    let mut c = UniversalBuilder::new();
+    let shared = c.add_marked_place("shared", UniversalPlace::labeled("Shared"), 1);
+    let done_a = c.add_marked_place("done_a", UniversalPlace::labeled("DoneA"), 0);
+    let done_b = c.add_marked_place("done_b", UniversalPlace::labeled("DoneB"), 0);
+    let ta = c.add_timed_transition("ta", "ta", TimingSpec::interval(Interval::closed(1, 1)));
+    let tb = c.add_timed_transition("tb", "tb", TimingSpec::interval(Interval::closed(1, 4)));
+    c.add_input(shared, ta, 1);
+    c.add_output(ta, shared, 1);
+    c.add_output(ta, done_a, 1);
+    c.add_input(shared, tb, 1);
+    c.add_output(tb, done_b, 1);
+    let conflict = c.build_model();
+
+    let g_atomic = conflict
+        .explore_timed_higher_order(
+            &AnalysisConfig { max_states: 16, ..AnalysisConfig::default() },
+            HigherOrderConfig::default(),
+            NewlyEnabled::Atomic,
+        )
+        .unwrap();
+    let g_inter = conflict
+        .explore_timed_higher_order(
+            &AnalysisConfig { max_states: 16, ..AnalysisConfig::default() },
+            HigherOrderConfig::default(),
+            NewlyEnabled::Intermediate,
+        )
+        .unwrap();
+    // Under Atomic, `tb` keeps its remaining clock [0, 3] and can fire; under
+    // Intermediate, `ta` consuming `shared` temporarily disables `tb`, resetting it to [1, 4].
+    let tb_mode = unipn::FiredMode {
+        transition: tb,
+        binding: BTreeMap::new(),
+    };
+    let ta_mode = unipn::FiredMode {
+        transition: ta,
+        binding: BTreeMap::new(),
+    };
+    let after_ta_atomic = g_atomic
+        .edges
+        .iter()
+        .find(|&&(src, _, ref a)| src == 0 && a == &ta_mode)
+        .map(|&(_, dst, _)| &g_atomic.states[dst])
+        .unwrap();
+    let after_ta_inter = g_inter
+        .edges
+        .iter()
+        .find(|&&(src, _, ref a)| src == 0 && a == &ta_mode)
+        .map(|&(_, dst, _)| &g_inter.states[dst])
+        .unwrap();
+    assert_eq!(
+        after_ta_atomic.firing_interval(&tb_mode),
+        Some(Interval::closed(0, 3))
+    );
+    assert_eq!(
+        after_ta_inter.firing_interval(&tb_mode),
+        Some(Interval::closed(1, 4))
+    );
 }

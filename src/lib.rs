@@ -43,6 +43,11 @@ pub use net::{
     PlaceCapacity, PlaceClass, PlaceId, PlaceRole, PlaceTokens, State, TokenBag, Transition,
     TransitionId, TransitionRole, canonical,
 };
+#[cfg(feature = "timed")]
+pub use analysis::tpn::{
+    HigherOrderStateClass, TimedHigherOrderError, TimedHigherOrderSpace, TimedStateClass,
+    timed_higher_order_graph,
+};
 #[cfg(feature = "json")]
 pub use universal::JsonCodec;
 pub use universal::{

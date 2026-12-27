@@ -18,7 +18,7 @@ use super::expr::{ConcreteVal, DataVal, Expr, Val, eval_expr, eval_guard};
 use super::hlpn::TokenPattern;
 use super::lpn::{CapacityPolicy, UniversalModel};
 use super::param::{TokenInit, value_matches_sort};
-use super::profile::{ApproximationKind, ProfileFlag, UnipnProfile};
+use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
 use super::validate::ValidationError;
 
 /// One fired transition paired with its concrete variable binding (empty for
@@ -436,6 +436,69 @@ impl<'a> HigherOrderNetView<'a> {
         }
     }
 
+    /// Consume only `mode`'s `ArcDir::Input` tokens from `state`, leaving
+    /// unconsumed places and `state.vars` intact for intermediate newly-enabled checks.
+    #[cfg(feature = "timed")]
+    pub(crate) fn consume_only(
+        &self,
+        state: &HigherOrderState,
+        mode: &FiredMode,
+    ) -> Option<HigherOrderState> {
+        let transition = mode.transition;
+        if transition.index() >= self.model.net.num_transitions() {
+            return None;
+        }
+        let env = Self::overlay_env(&state.vars, &mode.binding);
+        let mut next_marking = state.marking.clone();
+        for arc in self.model.net.arcs_of(transition, ArcDir::Input) {
+            let p_idx = arc.place.index();
+            if p_idx >= next_marking.len() {
+                return None;
+            }
+            if let Some(data) = &arc.kind.data
+                && !data.input_patterns.is_empty()
+            {
+                for term in &data.input_patterns {
+                    let mult = Self::eval_mult(&term.multiplicity, &env)?;
+                    match &term.pattern {
+                        TokenPattern::Exact(val) => {
+                            if !next_marking.0[p_idx].remove(val, mult) {
+                                return None;
+                            }
+                        }
+                        TokenPattern::Bind(var) => {
+                            let val = mode.binding.get(var)?;
+                            if !next_marking.0[p_idx].remove(val, mult) {
+                                return None;
+                            }
+                        }
+                        TokenPattern::Wildcard => {
+                            if next_marking.0[p_idx].total_count() < mult {
+                                return None;
+                            }
+                            let snap = next_marking.0[p_idx].clone();
+                            let mut left = mult;
+                            for (val, &cnt) in snap.entries() {
+                                if left == 0 {
+                                    break;
+                                }
+                                let take = cnt.min(left);
+                                let _ = next_marking.0[p_idx].remove(val, take);
+                                left -= take;
+                            }
+                        }
+                    }
+                }
+            } else if !next_marking.0[p_idx].remove(&DataVal::Unit, arc.weight) {
+                return None;
+            }
+        }
+        Some(HigherOrderState {
+            marking: next_marking,
+            vars: state.vars.clone(),
+        })
+    }
+
     fn apply_domain_policy(&self, name: &str, value: DataVal) -> Option<DataVal> {
         let Some(&(lo, hi)) = self.model.data_store.domains.get(name) else {
             return Some(value);
@@ -754,20 +817,296 @@ fn format_mode(model: &UniversalModel, mode: &FiredMode) -> BackendTraceStep {
     }
 }
 
+fn evaluate_higher_order_query<S>(
+    backend_id: &'static str,
+    model: &UniversalModel,
+    graph: &ReachabilityGraph<S, FiredMode>,
+    degradations: DegradationReport,
+    query: &QuerySpec,
+    state_of: impl Fn(&S) -> &HigherOrderState,
+) -> BackendResult {
+    let overall = degradations.overall_kind();
+    let semantics_preserved =
+        matches!(overall, ApproximationKind::Exact | ApproximationKind::Extension);
+    let over_approx = overall == ApproximationKind::OverApprox;
+    let under_approx = overall == ApproximationKind::UnderApprox;
+
+    match query {
+        QuerySpec::DeadlockFreedom => {
+            if !semantics_preserved {
+                return BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "deadlock check inconclusive under non-exact abstraction".to_string(),
+                };
+            }
+            let deadlocks = find_deadlocks(graph, |s| model.net.is_deadlock(&state_of(s).marking));
+            if let Some(&first_dead) = deadlocks.first() {
+                let witness = graph
+                    .trace_to(first_dead)
+                    .iter()
+                    .map(|m| format_mode(model, m))
+                    .collect();
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Violated,
+                    witness,
+                    degradations,
+                    summary: format!("found {} reachable deadlock state(s)", deadlocks.len()),
+                }
+            } else if !graph.truncated {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Satisfied,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: format!(
+                        "deadlock-free across {} reachable state(s)",
+                        graph.state_count()
+                    ),
+                }
+            } else {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "exploration truncated before proving deadlock freedom".to_string(),
+                }
+            }
+        }
+        QuerySpec::ReachableMarking { required_tokens } => {
+            if required_tokens
+                .keys()
+                .any(|p| p.index() >= model.net.num_places())
+            {
+                return BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unsupported,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "unknown place id in required_tokens".to_string(),
+                };
+            }
+            let hit = graph.states.iter().enumerate().find(|(_, raw)| {
+                let state = state_of(raw);
+                required_tokens
+                    .iter()
+                    .all(|(&p, &min)| state.marking[p].total_count() >= min)
+            });
+            if let Some((idx, _)) = hit {
+                if semantics_preserved || under_approx {
+                    let witness = graph
+                        .trace_to(idx)
+                        .iter()
+                        .map(|m| format_mode(model, m))
+                        .collect();
+                    BackendResult {
+                        backend: backend_id.to_string(),
+                        verdict: BackendVerdict::Satisfied,
+                        witness,
+                        degradations,
+                        summary: "target marking is reachable".to_string(),
+                    }
+                } else {
+                    BackendResult {
+                        backend: backend_id.to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "target marking reached only in non-exact abstraction"
+                            .to_string(),
+                    }
+                }
+            } else if !graph.truncated && (semantics_preserved || over_approx) {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Violated,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "target marking is unreachable".to_string(),
+                }
+            } else {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "reachability query inconclusive".to_string(),
+                }
+            }
+        }
+        QuerySpec::PlaceBound { place } => {
+            if place.index() >= model.net.num_places() {
+                return BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unsupported,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "unknown place id".to_string(),
+                };
+            }
+            let max_tok = graph
+                .states
+                .iter()
+                .map(|raw| state_of(raw).marking[*place].total_count())
+                .max()
+                .unwrap_or(0);
+            if !graph.truncated && (semantics_preserved || over_approx) {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Satisfied,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: format!("max_tokens={max_tok}"),
+                }
+            } else {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "place bound query inconclusive".to_string(),
+                }
+            }
+        }
+        QuerySpec::Ctl { .. } | QuerySpec::Ltl { .. } | QuerySpec::Raw { .. } => BackendResult {
+            backend: backend_id.to_string(),
+            verdict: BackendVerdict::Unsupported,
+            witness: Vec::new(),
+            degradations,
+            summary: "query kind not supported by built-in higher-order backend".to_string(),
+        },
+    }
+}
+
 impl PnBackend for BuiltinHigherOrderBackend {
     fn backend_id(&self) -> &'static str {
         "unipn-builtin-higher-order"
     }
 
     fn supported_profiles(&self) -> UnipnProfile {
-        UnipnProfile::LPN
+        let base = UnipnProfile::LPN
             | ProfileFlag::ExtendedArcs
             | ProfileFlag::Priority
             | ProfileFlag::Color
-            | ProfileFlag::Data
+            | ProfileFlag::Data;
+        #[cfg(feature = "timed")]
+        {
+            base | ProfileFlag::Time
+        }
+        #[cfg(not(feature = "timed"))]
+        {
+            base
+        }
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        #[cfg(feature = "timed")]
+        {
+            let has_time = model.profiles.has_timing()
+                || model.net.transitions.iter().any(|t| t.kind.timing.is_some());
+            if has_time {
+                let mut degradations = model.degradations.clone();
+                let (no_stoch, stoch_deg) = model.forget_stochastic();
+                degradations.extend(stoch_deg);
+                let (working, prio_deg) = no_stoch.forget_priorities();
+                degradations.extend(prio_deg);
+
+                let has_arc_time = working.profiles.contains(ProfileFlag::ArcTime)
+                    || working.net.arcs().iter().any(|arc| {
+                        arc.kind
+                            .timing
+                            .as_ref()
+                            .is_some_and(|at| at.age_interval.is_some())
+                    });
+                if has_arc_time {
+                    degradations.record(
+                        self.backend_id(),
+                        Some(ProfileFlag::ArcTime),
+                        ApproximationKind::OverApprox,
+                        "arc age intervals relaxed because timed higher-order SCG only models transition firing intervals",
+                    );
+                }
+
+                let has_non_enabling = working.net.transitions.iter().any(|t| {
+                    t.kind
+                        .timing
+                        .as_ref()
+                        .is_some_and(|ts| ts.policy != super::gtspn::ClockPolicy::EnablingMemory)
+                });
+                if has_non_enabling {
+                    degradations.record(
+                        self.backend_id(),
+                        None,
+                        ApproximationKind::Incomplete,
+                        "AgeMemory/Resampling clock policy cannot be represented in timed higher-order SCG",
+                    );
+                }
+
+                if working
+                    .net
+                    .transitions
+                    .iter()
+                    .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.core.is_some()))
+                {
+                    degradations.record(
+                        self.backend_id(),
+                        None,
+                        ApproximationKind::Incomplete,
+                        "core bindings cannot be represented in timed higher-order SCG",
+                    );
+                }
+
+                if working
+                    .net
+                    .transitions
+                    .iter()
+                    .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.urgent))
+                {
+                    degradations.record(
+                        self.backend_id(),
+                        None,
+                        ApproximationKind::OverApprox,
+                        "transition urgency dropped when executing timed higher-order SCG",
+                    );
+                }
+
+                let graph = match working.explore_timed_higher_order(
+                    &self.analysis,
+                    self.ho,
+                    crate::analysis::tpn::NewlyEnabled::Atomic,
+                ) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        degradations.record(
+                            self.backend_id(),
+                            None,
+                            ApproximationKind::Incomplete,
+                            err.to_string(),
+                        );
+                        return BackendResult {
+                            backend: self.backend_id().to_string(),
+                            verdict: BackendVerdict::Unknown,
+                            witness: Vec::new(),
+                            degradations,
+                            summary: err.to_string(),
+                        };
+                    }
+                };
+                return evaluate_higher_order_query(
+                    self.backend_id(),
+                    &working,
+                    &graph,
+                    degradations,
+                    query,
+                    |sc| &sc.state,
+                );
+            }
+        }
+
         let (no_time, time_deg) = model.forget_timing();
         let mut degradations = model.degradations.clone();
         degradations.extend(time_deg);
@@ -791,161 +1130,13 @@ impl PnBackend for BuiltinHigherOrderBackend {
             }
         };
 
-        let overall = degradations.overall_kind();
-        let semantics_preserved =
-            matches!(overall, ApproximationKind::Exact | ApproximationKind::Extension);
-        let over_approx = overall == ApproximationKind::OverApprox;
-        let under_approx = overall == ApproximationKind::UnderApprox;
-
-        match query {
-            QuerySpec::DeadlockFreedom => {
-                if !semantics_preserved {
-                    return BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unknown,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "deadlock check inconclusive under non-exact abstraction"
-                            .to_string(),
-                    };
-                }
-                let deadlocks = find_deadlocks(&graph, |s| no_time.net.is_deadlock(&s.marking));
-                if let Some(&first_dead) = deadlocks.first() {
-                    let witness = graph
-                        .trace_to(first_dead)
-                        .iter()
-                        .map(|m| format_mode(&no_time, m))
-                        .collect();
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Violated,
-                        witness,
-                        degradations,
-                        summary: format!("found {} reachable deadlock state(s)", deadlocks.len()),
-                    }
-                } else if !graph.truncated {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Satisfied,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: format!(
-                            "deadlock-free across {} reachable state(s)",
-                            graph.state_count()
-                        ),
-                    }
-                } else {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unknown,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "exploration truncated before proving deadlock freedom"
-                            .to_string(),
-                    }
-                }
-            }
-            QuerySpec::ReachableMarking { required_tokens } => {
-                if required_tokens
-                    .keys()
-                    .any(|p| p.index() >= no_time.net.num_places())
-                {
-                    return BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unsupported,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "unknown place id in required_tokens".to_string(),
-                    };
-                }
-                let hit = graph.states.iter().enumerate().find(|(_, state)| {
-                    required_tokens
-                        .iter()
-                        .all(|(&p, &min)| state.marking[p].total_count() >= min)
-                });
-                if let Some((idx, _)) = hit {
-                    if semantics_preserved || under_approx {
-                        let witness = graph
-                            .trace_to(idx)
-                            .iter()
-                            .map(|m| format_mode(&no_time, m))
-                            .collect();
-                        BackendResult {
-                            backend: self.backend_id().to_string(),
-                            verdict: BackendVerdict::Satisfied,
-                            witness,
-                            degradations,
-                            summary: "target marking is reachable".to_string(),
-                        }
-                    } else {
-                        BackendResult {
-                            backend: self.backend_id().to_string(),
-                            verdict: BackendVerdict::Unknown,
-                            witness: Vec::new(),
-                            degradations,
-                            summary: "target marking reached only in non-exact abstraction"
-                                .to_string(),
-                        }
-                    }
-                } else if !graph.truncated && (semantics_preserved || over_approx) {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Violated,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "target marking is unreachable".to_string(),
-                    }
-                } else {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unknown,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "reachability query inconclusive".to_string(),
-                    }
-                }
-            }
-            QuerySpec::PlaceBound { place } => {
-                if place.index() >= no_time.net.num_places() {
-                    return BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unsupported,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "unknown place id".to_string(),
-                    };
-                }
-                let max_tok = graph
-                    .states
-                    .iter()
-                    .map(|state| state.marking[*place].total_count())
-                    .max()
-                    .unwrap_or(0);
-                if !graph.truncated && (semantics_preserved || over_approx) {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Satisfied,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: format!("max_tokens={max_tok}"),
-                    }
-                } else {
-                    BackendResult {
-                        backend: self.backend_id().to_string(),
-                        verdict: BackendVerdict::Unknown,
-                        witness: Vec::new(),
-                        degradations,
-                        summary: "place bound query inconclusive".to_string(),
-                    }
-                }
-            }
-            QuerySpec::Ctl { .. } | QuerySpec::Ltl { .. } | QuerySpec::Raw { .. } => BackendResult {
-                backend: self.backend_id().to_string(),
-                verdict: BackendVerdict::Unsupported,
-                witness: Vec::new(),
-                degradations,
-                summary: "query kind not supported by built-in higher-order backend".to_string(),
-            },
-        }
+        evaluate_higher_order_query(
+            self.backend_id(),
+            &no_time,
+            &graph,
+            degradations,
+            query,
+            |s| s,
+        )
     }
 }
