@@ -164,6 +164,18 @@ impl ExternalCodec for PnmlCodec {
                     format: PNML_FORMAT,
                     detail: "<place> missing 'id' attribute".to_string(),
                 })?;
+                if ext.is_empty() {
+                    return Err(CodecError::ParseError {
+                        format: PNML_FORMAT,
+                        detail: "<place> has empty 'id' attribute".to_string(),
+                    });
+                }
+                if id_map.place_id(ext).is_some() || id_map.transition_id(ext).is_some() {
+                    return Err(CodecError::ParseError {
+                        format: PNML_FORMAT,
+                        detail: format!("duplicate PNML node id '{ext}'"),
+                    });
+                }
                 let label = place
                     .child_text_nested("name", "text")
                     .unwrap_or_else(|| ext.to_string());
@@ -182,6 +194,18 @@ impl ExternalCodec for PnmlCodec {
                     format: PNML_FORMAT,
                     detail: "<transition> missing 'id' attribute".to_string(),
                 })?;
+                if ext.is_empty() {
+                    return Err(CodecError::ParseError {
+                        format: PNML_FORMAT,
+                        detail: "<transition> has empty 'id' attribute".to_string(),
+                    });
+                }
+                if id_map.transition_id(ext).is_some() || id_map.place_id(ext).is_some() {
+                    return Err(CodecError::ParseError {
+                        format: PNML_FORMAT,
+                        detail: format!("duplicate PNML node id '{ext}'"),
+                    });
+                }
                 let label = transition
                     .child_text_nested("name", "text")
                     .unwrap_or_else(|| ext.to_string());
@@ -214,6 +238,12 @@ impl ExternalCodec for PnmlCodec {
 
                 match arc_type {
                     "read" | "test" => {
+                        if weight == 0 {
+                            return Err(CodecError::ParseError {
+                                format: PNML_FORMAT,
+                                detail: "arc weight must be at least 1".to_string(),
+                            });
+                        }
                         let pid = id_map.place_id(source).ok_or_else(|| CodecError::ParseError {
                             format: PNML_FORMAT,
                             detail: format!("read arc source '{source}' is not a known place"),
@@ -229,6 +259,12 @@ impl ExternalCodec for PnmlCodec {
                         builder.add_read(pid, tid, weight);
                     }
                     "inhibitor" => {
+                        if weight == 0 {
+                            return Err(CodecError::ParseError {
+                                format: PNML_FORMAT,
+                                detail: "arc weight must be at least 1".to_string(),
+                            });
+                        }
                         let pid = id_map.place_id(source).ok_or_else(|| CodecError::ParseError {
                             format: PNML_FORMAT,
                             detail: format!("inhibitor arc source '{source}' is not a known place"),
@@ -259,6 +295,12 @@ impl ExternalCodec for PnmlCodec {
                         builder.add_reset(pid, tid);
                     }
                     "normal" => {
+                        if weight == 0 {
+                            return Err(CodecError::ParseError {
+                                format: PNML_FORMAT,
+                                detail: "arc weight must be at least 1".to_string(),
+                            });
+                        }
                         if let (Some(pid), Some(tid)) =
                             (id_map.place_id(source), id_map.transition_id(target))
                         {

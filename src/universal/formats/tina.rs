@@ -29,14 +29,14 @@ fn format_tina_interval(interval: Interval) -> String {
 }
 
 fn parse_arc_endpoint(token: &str) -> Result<(&str, ArcDir, usize), String> {
-    if let Some((place, rest)) = token.split_once("?-") {
+    let (place, dir, weight) = if let Some((place, rest)) = token.split_once("?-") {
         let weight = if rest.is_empty() {
             1
         } else {
             rest.parse::<usize>()
                 .map_err(|_| format!("invalid inhibitor arc weight '{rest}'"))?
         };
-        Ok((place, ArcDir::Inhibitor, weight))
+        (place, ArcDir::Inhibitor, weight)
     } else if let Some((place, rest)) = token.split_once('?') {
         let weight = if rest.is_empty() {
             1
@@ -44,15 +44,22 @@ fn parse_arc_endpoint(token: &str) -> Result<(&str, ArcDir, usize), String> {
             rest.parse::<usize>()
                 .map_err(|_| format!("invalid read arc weight '{rest}'"))?
         };
-        Ok((place, ArcDir::Read, weight))
+        (place, ArcDir::Read, weight)
     } else if let Some((place, rest)) = token.split_once('*') {
         let weight = rest
             .parse::<usize>()
             .map_err(|_| format!("invalid arc weight '{rest}'"))?;
-        Ok((place, ArcDir::Input, weight))
+        (place, ArcDir::Input, weight)
     } else {
-        Ok((token, ArcDir::Input, 1))
+        (token, ArcDir::Input, 1)
+    };
+    if place.is_empty() {
+        return Err("arc endpoint has empty place id".to_string());
     }
+    if weight == 0 {
+        return Err("arc weight must be at least 1".to_string());
+    }
+    Ok((place, dir, weight))
 }
 
 impl ExternalCodec for TinaCodec {
@@ -101,11 +108,20 @@ impl ExternalCodec for TinaCodec {
         for transition in &working.net.transitions {
             let ext = IdMap::sanitize_id("t", &transition.name, transition.id.index(), &mut used);
             id_map.insert_transition(transition.id, &ext);
-            let interval = transition
-                .kind
-                .timing
-                .as_ref()
-                .map_or(Interval::unbounded(0), |ts| ts.interval);
+            let interval = match &transition.kind.timing {
+                Some(ts) => {
+                    if !ts.interval.is_valid() {
+                        return Err(CodecError::InvalidModel {
+                            detail: format!(
+                                "transition '{}' has invalid firing interval",
+                                transition.name
+                            ),
+                        });
+                    }
+                    ts.interval
+                }
+                None => Interval::unbounded(0),
+            };
             let mut pre = Vec::new();
             let mut post = Vec::new();
             for arc in working.net.arcs_for(transition.id) {
@@ -155,9 +171,11 @@ impl ExternalCodec for TinaCodec {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("pl ") {
+            let mut parts = line.splitn(2, char::is_whitespace);
+            let directive = parts.next().unwrap_or("");
+            let rest = parts.next().unwrap_or("").trim();
+            if directive == "pl" {
                 parsed_any = true;
-                let rest = rest.trim();
                 let (ext, marking) = if let Some((name, m_part)) = rest.split_once('(') {
                     let m_str = m_part
                         .trim()
@@ -174,15 +192,21 @@ impl ExternalCodec for TinaCodec {
                 } else {
                     (rest, 0)
                 };
-                if ext.is_empty() {
+                if ext.is_empty() || ext.contains(char::is_whitespace) {
                     return Err(CodecError::ParseError {
                         format: TINA_FORMAT,
-                        detail: format!("line {}: empty place id", line_no + 1),
+                        detail: format!("line {}: invalid place id '{ext}'", line_no + 1),
+                    });
+                }
+                if id_map.place_id(ext).is_some() {
+                    return Err(CodecError::ParseError {
+                        format: TINA_FORMAT,
+                        detail: format!("line {}: duplicate place id '{ext}'", line_no + 1),
                     });
                 }
                 let pid = builder.add_labeled_place(ext, ext, marking);
                 id_map.insert_place(pid, ext);
-            } else if let Some(rest) = line.strip_prefix("tr ") {
+            } else if directive == "tr" {
                 parsed_any = true;
                 let (lhs, rhs) = rest.split_once("->").ok_or_else(|| CodecError::ParseError {
                     format: TINA_FORMAT,
@@ -193,6 +217,12 @@ impl ExternalCodec for TinaCodec {
                     format: TINA_FORMAT,
                     detail: format!("line {}: missing transition id", line_no + 1),
                 })?;
+                if id_map.transition_id(ext).is_some() {
+                    return Err(CodecError::ParseError {
+                        format: TINA_FORMAT,
+                        detail: format!("line {}: duplicate transition id '{ext}'", line_no + 1),
+                    });
+                }
                 let mut timing = None;
                 let mut pre_tokens = Vec::new();
                 for tok in tokens {
@@ -247,6 +277,18 @@ impl ExternalCodec for TinaCodec {
                     } else {
                         (tok, 1)
                     };
+                    if p_ext.is_empty() {
+                        return Err(CodecError::ParseError {
+                            format: TINA_FORMAT,
+                            detail: format!("line {}: output arc has empty place id", line_no + 1),
+                        });
+                    }
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: TINA_FORMAT,
+                            detail: format!("line {}: arc weight must be at least 1", line_no + 1),
+                        });
+                    }
                     let pid = id_map.place_id(p_ext).ok_or_else(|| CodecError::ParseError {
                         format: TINA_FORMAT,
                         detail: format!("line {}: unknown place '{p_ext}'", line_no + 1),

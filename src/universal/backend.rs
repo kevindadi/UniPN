@@ -138,13 +138,16 @@ impl PnBackend for BuiltinLpnBackend {
         let mut degradations = model.degradations.clone();
         degradations.extend(step_deg);
 
-        let exact = degradations.is_exact();
-        let over_approx = degradations.overall_kind() == ApproximationKind::OverApprox;
+        let overall = degradations.overall_kind();
+        let semantics_preserved =
+            matches!(overall, ApproximationKind::Exact | ApproximationKind::Extension);
+        let over_approx = overall == ApproximationKind::OverApprox;
+        let under_approx = overall == ApproximationKind::UnderApprox;
         let graph = lpn.explore_lpn(&self.config);
 
         match query {
             QuerySpec::DeadlockFreedom => {
-                if !exact {
+                if !semantics_preserved {
                     return BackendResult {
                         backend: self.backend_id().to_string(),
                         verdict: BackendVerdict::Unknown,
@@ -187,19 +190,36 @@ impl PnBackend for BuiltinLpnBackend {
                 }
             }
             QuerySpec::ReachableMarking { required_tokens } => {
+                if required_tokens
+                    .keys()
+                    .any(|place| place.index() >= lpn.net.num_places())
+                {
+                    return BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unsupported,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "unknown place id in required_tokens".to_string(),
+                    };
+                }
                 let hit = graph.states.iter().enumerate().find(|(_, state)| {
                     required_tokens
                         .iter()
                         .all(|(&place, &min)| state.tokens(place) >= min)
                 });
                 if let Some((idx, _)) = hit {
-                    if exact {
+                    if semantics_preserved || under_approx {
                         BackendResult {
                             backend: self.backend_id().to_string(),
                             verdict: BackendVerdict::Satisfied,
                             witness: trace_steps(&lpn, graph.trace_to(idx)),
                             degradations,
-                            summary: "target marking is reachable".to_string(),
+                            summary: if semantics_preserved {
+                                "target marking is reachable".to_string()
+                            } else {
+                                "target marking is soundly reachable in under-approximation"
+                                    .to_string()
+                            },
                         }
                     } else {
                         BackendResult {
@@ -211,13 +231,13 @@ impl PnBackend for BuiltinLpnBackend {
                                 .to_string(),
                         }
                     }
-                } else if !graph.truncated && (exact || over_approx) {
+                } else if !graph.truncated && (semantics_preserved || over_approx) {
                     BackendResult {
                         backend: self.backend_id().to_string(),
                         verdict: BackendVerdict::Violated,
                         witness: Vec::new(),
                         degradations,
-                        summary: if exact {
+                        summary: if semantics_preserved {
                             "target marking is unreachable".to_string()
                         } else {
                             "target marking is soundly unreachable in over-approximation"
@@ -250,7 +270,7 @@ impl PnBackend for BuiltinLpnBackend {
                     .map(|state| state.tokens(*place))
                     .max()
                     .unwrap_or(0);
-                if !graph.truncated && (exact || over_approx) {
+                if !graph.truncated && (semantics_preserved || over_approx) {
                     BackendResult {
                         backend: self.backend_id().to_string(),
                         verdict: BackendVerdict::Satisfied,
@@ -258,7 +278,7 @@ impl PnBackend for BuiltinLpnBackend {
                         degradations,
                         summary: format!(
                             "max_tokens={max_tok}{}",
-                            if exact {
+                            if semantics_preserved {
                                 ""
                             } else {
                                 " (sound upper bound)"

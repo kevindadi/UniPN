@@ -64,7 +64,7 @@ fn parse_f64_attr(node: &XmlNode, name: &str) -> Result<f64, CodecError> {
     })
 }
 
-fn parse_distribution(node: &XmlNode) -> Result<Distribution, CodecError> {
+fn parse_distribution(node: &XmlNode, default_imm_priority: i32) -> Result<Distribution, CodecError> {
     let ty = node.attr("type").ok_or_else(|| CodecError::ParseError {
         format: ORIS_FORMAT,
         detail: "<distribution> missing 'type' attribute".to_string(),
@@ -77,7 +77,7 @@ fn parse_distribution(node: &XmlNode) -> Result<Distribution, CodecError> {
                     format: ORIS_FORMAT,
                     detail: format!("invalid priority '{raw}'"),
                 })?,
-                None => 0,
+                None => default_imm_priority,
             };
             Distribution::Immediate { weight, priority }
         }
@@ -214,7 +214,15 @@ impl ExternalCodec for OrisCodec {
                 &transition.kind.label
             };
             let (interval, policy, dist) = match &transition.kind.timing {
-                Some(ts) => (ts.interval, ts.policy, ts.distribution.as_ref()),
+                Some(ts) => {
+                    ts.validate().map_err(|e| CodecError::InvalidModel {
+                        detail: format!(
+                            "transition '{}' has invalid timing or distribution: {e}",
+                            transition.name
+                        ),
+                    })?;
+                    (ts.interval, ts.policy, ts.distribution.as_ref())
+                }
                 None => (Interval::unbounded(0), ClockPolicy::EnablingMemory, None),
             };
             let policy_str = match policy {
@@ -303,6 +311,18 @@ impl ExternalCodec for OrisCodec {
                 format: ORIS_FORMAT,
                 detail: "<place> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: ORIS_FORMAT,
+                    detail: "<place> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.place_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: ORIS_FORMAT,
+                    detail: format!("duplicate place id '{ext}'"),
+                });
+            }
             let label = place.attr("label").unwrap_or(ext);
             let marking = match place.attr("marking") {
                 Some(raw) => raw.parse::<usize>().map_err(|_| CodecError::ParseError {
@@ -320,6 +340,18 @@ impl ExternalCodec for OrisCodec {
                 format: ORIS_FORMAT,
                 detail: "<transition> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: ORIS_FORMAT,
+                    detail: "<transition> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.transition_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: ORIS_FORMAT,
+                    detail: format!("duplicate transition id '{ext}'"),
+                });
+            }
             let label = transition.attr("label").unwrap_or(ext);
             let eft = match transition.attr("eft") {
                 Some(raw) => raw.parse::<u64>().map_err(|_| CodecError::ParseError {
@@ -356,19 +388,24 @@ impl ExternalCodec for OrisCodec {
                     });
                 }
             };
-            let priority = match transition.attr("priority") {
-                Some(raw) => raw.parse::<i32>().map_err(|_| CodecError::ParseError {
+            let explicit_priority = match transition.attr("priority") {
+                Some(raw) => Some(raw.parse::<i32>().map_err(|_| CodecError::ParseError {
                     format: ORIS_FORMAT,
                     detail: format!("invalid priority '{raw}' on transition '{ext}'"),
-                })?,
-                None => 0,
+                })?),
+                None => None,
             };
             let mut timing = TimingSpec::interval(interval).with_policy(policy);
             if let Some(dist_node) = transition.child("distribution") {
-                timing = timing.with_distribution(parse_distribution(dist_node)?);
+                timing = timing.with_distribution(parse_distribution(
+                    dist_node,
+                    explicit_priority.unwrap_or(0),
+                )?);
             }
             let tid = builder.add_timed_transition(ext, label, timing);
-            builder.net_mut().transitions[tid.index()].kind.priority = priority;
+            if let Some(prio) = explicit_priority {
+                builder.net_mut().transitions[tid.index()].kind.priority = prio;
+            }
             id_map.insert_transition(tid, ext);
         }
 
@@ -399,10 +436,42 @@ impl ExternalCodec for OrisCodec {
                 None => 1,
             };
             match arc.attr("kind").unwrap_or("input") {
-                "input" => builder.add_input(pid, tid, weight),
-                "output" => builder.add_output(tid, pid, weight),
-                "read" => builder.add_read(pid, tid, weight),
-                "inhibitor" => builder.add_inhibitor(pid, tid, weight),
+                "input" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ORIS_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_input(pid, tid, weight);
+                }
+                "output" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ORIS_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_output(tid, pid, weight);
+                }
+                "read" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ORIS_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_read(pid, tid, weight);
+                }
+                "inhibitor" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ORIS_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_inhibitor(pid, tid, weight);
+                }
                 "reset" => builder.add_reset(pid, tid),
                 other => {
                     return Err(CodecError::ParseError {

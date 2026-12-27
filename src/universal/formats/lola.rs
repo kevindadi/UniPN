@@ -15,6 +15,15 @@ const LOLA_FORMAT: &str = "lola";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LolaCodec;
 
+fn strip_keyword<'a>(input: &'a str, kw: &str) -> Option<&'a str> {
+    let after = input.strip_prefix(kw)?;
+    match after.chars().next() {
+        None => Some(after),
+        Some(c) if c.is_ascii_whitespace() || c == ';' => Some(after),
+        Some(_) => None,
+    }
+}
+
 fn strip_comments(input: &str) -> Result<String, String> {
     let mut out = String::with_capacity(input.len());
     let mut depth = 0usize;
@@ -159,7 +168,7 @@ impl ExternalCodec for LolaCodec {
         let mut id_map = IdMap::new();
 
         while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix("PLACE") {
+            if let Some(after) = strip_keyword(rest, "PLACE") {
                 let Some((body, tail)) = after.split_once(';') else {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
@@ -169,12 +178,18 @@ impl ExternalCodec for LolaCodec {
                 for raw in body.split(',') {
                     let ext = raw.trim();
                     if !ext.is_empty() {
+                        if id_map.place_id(ext).is_some() {
+                            return Err(CodecError::ParseError {
+                                format: LOLA_FORMAT,
+                                detail: format!("duplicate place id '{ext}'"),
+                            });
+                        }
                         let pid = builder.add_labeled_place(ext, ext, 0);
                         id_map.insert_place(pid, ext);
                     }
                 }
                 rest = tail.trim();
-            } else if let Some(after) = rest.strip_prefix("MARKING") {
+            } else if let Some(after) = strip_keyword(rest, "MARKING") {
                 let Some((body, tail)) = after.split_once(';') else {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
@@ -193,24 +208,35 @@ impl ExternalCodec for LolaCodec {
                     builder.set_initial_tokens(pid, count);
                 }
                 rest = tail.trim();
-            } else if let Some(after) = rest.strip_prefix("TRANSITION") {
+            } else if let Some(after) = strip_keyword(rest, "TRANSITION") {
                 let Some((consume_part, tail1)) = after.split_once(';') else {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
                         detail: "TRANSITION missing ';' after CONSUME clause".to_string(),
                     });
                 };
-                let Some((t_name, consume_body)) = consume_part.split_once("CONSUME") else {
+                let trimmed = consume_part.trim_start();
+                let name_end = trimmed
+                    .find(char::is_whitespace)
+                    .unwrap_or(trimmed.len());
+                let ext = &trimmed[..name_end];
+                if ext.is_empty() {
+                    return Err(CodecError::ParseError {
+                        format: LOLA_FORMAT,
+                        detail: "TRANSITION missing name".to_string(),
+                    });
+                }
+                let after_name = trimmed[name_end..].trim_start();
+                let Some(consume_body) = strip_keyword(after_name, "CONSUME") else {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
                         detail: "TRANSITION missing CONSUME keyword".to_string(),
                     });
                 };
-                let ext = t_name.trim();
-                if ext.is_empty() {
+                if id_map.transition_id(ext).is_some() {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
-                        detail: "TRANSITION missing name".to_string(),
+                        detail: format!("duplicate transition id '{ext}'"),
                     });
                 }
                 let tid = builder.add_labeled_transition(ext, ext);
@@ -222,6 +248,12 @@ impl ExternalCodec for LolaCodec {
                         detail,
                     })?
                 {
+                    if w == 0 {
+                        return Err(CodecError::ParseError {
+                            format: LOLA_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
                     let pid = id_map.place_id(p_ext).ok_or_else(|| CodecError::ParseError {
                         format: LOLA_FORMAT,
                         detail: format!("CONSUME references unknown place '{p_ext}'"),
@@ -230,7 +262,7 @@ impl ExternalCodec for LolaCodec {
                 }
 
                 let tail1 = tail1.trim();
-                let Some(after_produce) = tail1.strip_prefix("PRODUCE") else {
+                let Some(after_produce) = strip_keyword(tail1, "PRODUCE") else {
                     return Err(CodecError::ParseError {
                         format: LOLA_FORMAT,
                         detail: "TRANSITION missing PRODUCE keyword".to_string(),
@@ -248,6 +280,12 @@ impl ExternalCodec for LolaCodec {
                         detail,
                     })?
                 {
+                    if w == 0 {
+                        return Err(CodecError::ParseError {
+                            format: LOLA_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
                     let pid = id_map.place_id(p_ext).ok_or_else(|| CodecError::ParseError {
                         format: LOLA_FORMAT,
                         detail: format!("PRODUCE references unknown place '{p_ext}'"),

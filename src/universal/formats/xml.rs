@@ -168,8 +168,52 @@ impl<'a> Parser<'a> {
                 self.pos += end + 3;
                 continue;
             }
+            if self.starts_with("<!DOCTYPE")
+                && self
+                    .rest()
+                    .as_bytes()
+                    .get(9)
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'['))
+            {
+                self.skip_doctype()?;
+                continue;
+            }
             return Ok(true);
         }
+    }
+
+    fn skip_doctype(&mut self) -> Result<(), String> {
+        self.pos += 9;
+        let mut in_subset = false;
+        while self.pos < self.input.len() {
+            if in_subset && self.starts_with("<!--") {
+                let Some(end) = self.rest().find("-->") else {
+                    return Err("unterminated XML comment".to_string());
+                };
+                self.pos += end + 3;
+                continue;
+            }
+            let ch = self.rest().chars().next().unwrap();
+            if ch == '"' || ch == '\'' {
+                self.pos += 1;
+                let Some(end) = self.rest().find(ch) else {
+                    return Err("unterminated string in XML DOCTYPE".to_string());
+                };
+                self.pos += end + 1;
+            } else if ch == '[' && !in_subset {
+                in_subset = true;
+                self.pos += 1;
+            } else if ch == ']' && in_subset {
+                in_subset = false;
+                self.pos += 1;
+            } else if ch == '>' && !in_subset {
+                self.pos += 1;
+                return Ok(());
+            } else {
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated XML DOCTYPE declaration".to_string())
     }
 
     fn parse_name(&mut self) -> Result<String, String> {

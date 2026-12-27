@@ -434,3 +434,406 @@ fn malformed_inputs_return_codec_parse_errors_without_panicking() {
         );
     }
 }
+
+#[test]
+fn duplicate_ids_and_cross_collisions_are_rejected_across_codecs() {
+    let cases: Vec<(Box<dyn ExternalCodec>, &str)> = vec![
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><place id=\"p0\"/><place id=\"p0\"/></net></pnml>",
+        ),
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><transition id=\"t0\"/><transition id=\"t0\"/></net></pnml>",
+        ),
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><place id=\"x\"/><transition id=\"x\"/></net></pnml>",
+        ),
+        (
+            Box::new(TinaCodec),
+            "pl p0\npl p0\n",
+        ),
+        (
+            Box::new(TinaCodec),
+            "pl p0\ntr t0 p0 -> p0\ntr t0 p0 -> p0\n",
+        ),
+        (
+            Box::new(LolaCodec),
+            "PLACE p0, p0;",
+        ),
+        (
+            Box::new(LolaCodec),
+            "PLACE p0; TRANSITION t0 CONSUME p0: 1; PRODUCE p0: 1; TRANSITION t0 CONSUME p0: 1; PRODUCE p0: 1;",
+        ),
+        (
+            Box::new(RomeoCodec),
+            "<TPN><place id=\"1\"/><place id=\"1\"/></TPN>",
+        ),
+        (
+            Box::new(RomeoCodec),
+            "<TPN><transition id=\"1\"/><transition id=\"1\"/></TPN>",
+        ),
+        (
+            Box::new(TapaalCodec),
+            "<pnml><net><place id=\"p0\"/><place id=\"p0\"/></net></pnml>",
+        ),
+        (
+            Box::new(TapaalCodec),
+            "<pnml><net><transition id=\"t0\"/><transition id=\"t0\"/></net></pnml>",
+        ),
+        (
+            Box::new(OrisCodec),
+            "<tpn><place id=\"p0\"/><place id=\"p0\"/></tpn>",
+        ),
+        (
+            Box::new(OrisCodec),
+            "<tpn><transition id=\"t0\"/><transition id=\"t0\"/></tpn>",
+        ),
+    ];
+
+    for (codec, input) in cases {
+        let err = codec.import(input).unwrap_err();
+        assert!(
+            matches!(err, CodecError::ParseError { .. }),
+            "expected ParseError for duplicate id in {}, got {err:?}",
+            codec.format_id()
+        );
+    }
+
+    // Romeo uses independent numeric ID spaces for places and transitions.
+    let (romeo_ok, _, _) = RomeoCodec
+        .import("<TPN><place id=\"1\"/><transition id=\"1\"/><arc place=\"1\" transition=\"1\" type=\"PlaceTransition\" weight=\"1\"/></TPN>")
+        .unwrap();
+    assert_eq!(romeo_ok.net.num_places(), 1);
+    assert_eq!(romeo_ok.net.num_transitions(), 1);
+}
+
+#[test]
+fn zero_weight_arcs_are_rejected_while_zero_markings_remain_valid() {
+    let cases: Vec<(Box<dyn ExternalCodec>, &str)> = vec![
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><arc id=\"a0\" source=\"p0\" target=\"t0\"><inscription><text>0</text></inscription></arc></net></pnml>",
+        ),
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><arc id=\"a0\" source=\"p0\" target=\"t0\"><inscription><text>0</text></inscription><type value=\"read\"/></arc></net></pnml>",
+        ),
+        (
+            Box::new(PnmlCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><arc id=\"a0\" source=\"p0\" target=\"t0\"><inscription><text>0</text></inscription><type value=\"inhibitor\"/></arc></net></pnml>",
+        ),
+        (Box::new(TinaCodec), "pl p0\ntr t0 p0*0 -> p0\n"),
+        (Box::new(TinaCodec), "pl p0\ntr t0 p0 -> p0*0\n"),
+        (
+            Box::new(LolaCodec),
+            "PLACE p0; TRANSITION t0 CONSUME p0: 0; PRODUCE p0: 1;",
+        ),
+        (
+            Box::new(LolaCodec),
+            "PLACE p0; TRANSITION t0 CONSUME p0: 1; PRODUCE p0: 0;",
+        ),
+        (
+            Box::new(RomeoCodec),
+            "<TPN><place id=\"1\"/><transition id=\"1\"/><arc place=\"1\" transition=\"1\" type=\"PlaceTransition\" weight=\"0\"/></TPN>",
+        ),
+        (
+            Box::new(TapaalCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><inputArc source=\"p0\" target=\"t0\" weight=\"0\"/></net></pnml>",
+        ),
+        (
+            Box::new(TapaalCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><outputArc source=\"t0\" target=\"p0\" weight=\"0\"/></net></pnml>",
+        ),
+        (
+            Box::new(TapaalCodec),
+            "<pnml><net><place id=\"p0\"/><transition id=\"t0\"/><inhibitorArc source=\"p0\" target=\"t0\" weight=\"0\"/></net></pnml>",
+        ),
+        (
+            Box::new(OrisCodec),
+            "<tpn><place id=\"p0\"/><transition id=\"t0\"/><arc place=\"p0\" transition=\"t0\" kind=\"input\" weight=\"0\"/></tpn>",
+        ),
+    ];
+
+    for (codec, input) in cases {
+        let err = codec.import(input).unwrap_err();
+        assert!(
+            matches!(err, CodecError::ParseError { .. }),
+            "expected ParseError for zero-weight arc in {}, got {err:?}",
+            codec.format_id()
+        );
+    }
+
+    // Zero initial markings and reset arcs remain valid.
+    let (lola, _, _) = LolaCodec
+        .import("PLACE p0; MARKING p0: 0; TRANSITION t0 CONSUME p0: 1; PRODUCE p0: 1;")
+        .unwrap();
+    assert_eq!(lola.initial.tokens(unipn::PlaceId(0)), 0);
+
+    let (pnml, _, _) = PnmlCodec
+        .import("<pnml><net><place id=\"p0\"><initialMarking><text>0</text></initialMarking></place><transition id=\"t0\"/><arc id=\"a0\" source=\"p0\" target=\"t0\"><inscription><text>0</text></inscription><type value=\"reset\"/></arc></net></pnml>")
+        .unwrap();
+    assert_eq!(pnml.net.arcs().len(), 1);
+}
+
+#[test]
+fn tapaal_mixed_urgent_and_non_urgent_unbounded_export_is_exact() {
+    let mut builder = UniversalBuilder::new();
+    let p0 = builder.add_labeled_place("p0", "P0", 1);
+    let p1 = builder.add_labeled_place("p1", "P1", 0);
+    let t_urgent = builder.add_timed_transition(
+        "t_urgent",
+        "urgent",
+        TimingSpec::interval(Interval::unbounded(0)).with_urgent(true),
+    );
+    let t_plain = builder.add_timed_transition(
+        "t_plain",
+        "plain",
+        TimingSpec::interval(Interval::unbounded(0)).with_urgent(false),
+    );
+    builder.add_input(p0, t_urgent, 1);
+    builder.add_output(t_urgent, p1, 1);
+    builder.add_input(p1, t_plain, 1);
+    builder.add_output(t_plain, p0, 1);
+    let model = builder.build_model();
+
+    let (_, _, tapaal_deg) = TapaalCodec.export(&model).unwrap();
+    assert!(
+        tapaal_deg.is_exact(),
+        "expected exact TAPAAL export, got {tapaal_deg:?}"
+    );
+
+    let (_, _, pnml_deg) = PnmlCodec.export(&model).unwrap();
+    assert!(
+        pnml_deg
+            .entries
+            .iter()
+            .any(|e| e.dropped_profile == Some(ProfileFlag::Time) && e.detail.contains("urgency"))
+    );
+    assert!(
+        !pnml_deg
+            .entries
+            .iter()
+            .any(|e| e.detail.contains("transition timing intervals dropped")),
+        "unexpected spurious interval-drop entry: {pnml_deg:?}"
+    );
+}
+
+#[test]
+fn lola_keyword_boundaries_and_tina_tab_separators_parse_cleanly() {
+    let err = LolaCodec.import("PLACEHOLDER p0;").unwrap_err();
+    assert!(matches!(err, CodecError::ParseError { .. }));
+
+    let (lola, lola_map, _) = LolaCodec
+        .import("PLACE p0, p1; TRANSITION t_CONSUME CONSUME p0: 1; PRODUCE p1: 1;")
+        .unwrap();
+    assert_eq!(lola.net.num_places(), 2);
+    assert!(lola_map.transition_id("t_CONSUME").is_some());
+
+    let (tina, tina_map, _) = TinaCodec.import("pl\tp0 (1)\npl\tp1\ntr\tt0 [0,1] p0 -> p1\n").unwrap();
+    assert_eq!(tina.net.num_places(), 2);
+    assert_eq!(tina.net.num_transitions(), 1);
+    assert_eq!(tina.initial.tokens(tina_map.place_id("p0").unwrap()), 1);
+}
+
+#[test]
+fn xml_doctype_declarations_are_skipped_and_unterminated_rejected() {
+    let doc = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<!DOCTYPE pnml [ <!ELEMENT pnml ANY> <!-- ] --> ]>\n",
+        "<pnml><net><place id=\"p0\"/></net></pnml>",
+    );
+    let (model, _, _) = PnmlCodec.import(doc).unwrap();
+    assert_eq!(model.net.num_places(), 1);
+
+    let err = PnmlCodec
+        .import("<!DOCTYPE pnml [ <!ELEMENT pnml ANY> <pnml/>")
+        .unwrap_err();
+    assert!(matches!(err, CodecError::ParseError { .. }));
+}
+
+#[test]
+fn invalid_timing_and_distributions_fail_export_with_invalid_model() {
+    let bad_interval = Interval {
+        lower: 5,
+        lower_open: false,
+        upper: UpperBound::Finite {
+            value: 2,
+            open: false,
+        },
+    };
+
+    let mut b_bad_dist = UniversalBuilder::new();
+    let p = b_bad_dist.add_labeled_place("p", "p", 1);
+    let t = b_bad_dist.add_timed_transition(
+        "t",
+        "t",
+        TimingSpec::interval(Interval::closed(0, 1))
+            .with_distribution(Distribution::Exponential { rate: -1.0 }),
+    );
+    b_bad_dist.add_input(p, t, 1);
+    assert!(matches!(
+        OrisCodec.export(&b_bad_dist.build_model()),
+        Err(CodecError::InvalidModel { .. })
+    ));
+
+    let mut b_bad_iv = UniversalBuilder::new();
+    let p2 = b_bad_iv.add_labeled_place("p2", "p2", 1);
+    let t2 = b_bad_iv.add_timed_transition("t2", "t2", TimingSpec::interval(bad_interval));
+    b_bad_iv.add_input(p2, t2, 1);
+    let bad_iv_model = b_bad_iv.build_model();
+    assert!(matches!(
+        TinaCodec.export(&bad_iv_model),
+        Err(CodecError::InvalidModel { .. })
+    ));
+    assert!(matches!(
+        RomeoCodec.export(&bad_iv_model),
+        Err(CodecError::InvalidModel { .. })
+    ));
+
+    let mut b_bad_arc = UniversalBuilder::new();
+    let p3 = b_bad_arc.add_labeled_place("p3", "p3", 1);
+    let t3 = b_bad_arc.add_labeled_transition("t3", "t3");
+    b_bad_arc.add_timed_input(p3, t3, 1, bad_interval);
+    assert!(matches!(
+        TapaalCodec.export(&b_bad_arc.build_model()),
+        Err(CodecError::InvalidModel { .. })
+    ));
+}
+
+#[test]
+fn oris_import_preserves_immediate_priority_in_both_directions() {
+    let xml_dist_prio = r#"<tpn>
+      <place id="p0" marking="1"/>
+      <transition id="t0">
+        <distribution type="IMM" weight="2.5" priority="4"/>
+      </transition>
+      <arc place="p0" transition="t0" kind="input" weight="1"/>
+    </tpn>"#;
+    let (m1, _, _) = OrisCodec.import(xml_dist_prio).unwrap();
+    let t0 = &m1.net.transitions[0].kind;
+    assert_eq!(t0.priority, 4);
+    assert!(m1.profiles.contains(ProfileFlag::Priority));
+
+    let xml_tr_prio = r#"<tpn>
+      <place id="p0" marking="1"/>
+      <transition id="t0" priority="4">
+        <distribution type="IMM" weight="2.5"/>
+      </transition>
+      <arc place="p0" transition="t0" kind="input" weight="1"/>
+    </tpn>"#;
+    let (m2, _, _) = OrisCodec.import(xml_tr_prio).unwrap();
+    assert_eq!(m2.net.transitions[0].kind.priority, 4);
+    assert_eq!(
+        m2.net.transitions[0]
+            .kind
+            .timing
+            .as_ref()
+            .unwrap()
+            .distribution,
+        Some(Distribution::Immediate {
+            weight: 2.5,
+            priority: 4
+        })
+    );
+}
+
+#[test]
+fn builtin_lpn_backend_handles_extension_under_approx_and_unknown_places() {
+    let backend = BuiltinLpnBackend::default();
+
+    let mut builder = UniversalBuilder::new();
+    let s = builder.add_marked_place(
+        "s",
+        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
+        1,
+    );
+    let e = builder.add_marked_place(
+        "e",
+        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let t = builder.add_labeled_transition("t", "finish");
+    builder.add_input(s, t, 1);
+    builder.add_output(t, e, 1);
+
+    let base_model = builder.build_model();
+    let mut ext_model = base_model.clone();
+    ext_model.degradations.record(
+        "annotate",
+        None,
+        ApproximationKind::Extension,
+        "added non-semantic metadata",
+    );
+    assert_eq!(
+        backend.verify(&ext_model, &QuerySpec::DeadlockFreedom).verdict,
+        BackendVerdict::Satisfied
+    );
+    assert_eq!(
+        backend
+            .verify(
+                &ext_model,
+                &QuerySpec::ReachableMarking {
+                    required_tokens: BTreeMap::from([(e, 1)]),
+                },
+            )
+            .verdict,
+        BackendVerdict::Satisfied
+    );
+    assert_eq!(
+        backend
+            .verify(&ext_model, &QuerySpec::PlaceBound { place: e })
+            .verdict,
+        BackendVerdict::Satisfied
+    );
+
+    let mut under_model = base_model;
+    under_model.degradations.record(
+        "restrict",
+        None,
+        ApproximationKind::UnderApprox,
+        "restricted firing subset",
+    );
+    let hit = backend.verify(
+        &under_model,
+        &QuerySpec::ReachableMarking {
+            required_tokens: BTreeMap::from([(e, 1)]),
+        },
+    );
+    assert_eq!(hit.verdict, BackendVerdict::Satisfied);
+    assert_eq!(hit.witness.len(), 1);
+    assert_eq!(
+        backend
+            .verify(
+                &under_model,
+                &QuerySpec::ReachableMarking {
+                    required_tokens: BTreeMap::from([(e, 2)]),
+                },
+            )
+            .verdict,
+        BackendVerdict::Unknown
+    );
+    assert_eq!(
+        backend.verify(&under_model, &QuerySpec::DeadlockFreedom).verdict,
+        BackendVerdict::Unknown
+    );
+    assert_eq!(
+        backend
+            .verify(&under_model, &QuerySpec::PlaceBound { place: e })
+            .verdict,
+        BackendVerdict::Unknown
+    );
+
+    assert_eq!(
+        backend
+            .verify(
+                &ext_model,
+                &QuerySpec::ReachableMarking {
+                    required_tokens: BTreeMap::from([(unipn::PlaceId(99), 1)]),
+                },
+            )
+            .verdict,
+        BackendVerdict::Unsupported
+    );
+}

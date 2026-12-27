@@ -136,21 +136,15 @@ pub(crate) fn collect_export_degradations(
         );
     }
 
+    let has_any_timing_spec = working.net.transitions.iter().any(|t| t.kind.timing.is_some());
     let has_non_trivial_timing = working
         .net
         .transitions
         .iter()
         .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.interval != Interval::unbounded(0)));
-    let has_only_urgent_timing = caps.urgent
-        && !has_non_trivial_timing
-        && working
-            .net
-            .transitions
-            .iter()
-            .all(|t| t.kind.timing.as_ref().is_none_or(|ts| ts.urgent && ts.interval == Interval::unbounded(0)));
     if !caps.transition_time
-        && !has_only_urgent_timing
-        && (has_non_trivial_timing || working.profiles.contains(ProfileFlag::Time))
+        && (has_non_trivial_timing
+            || (!has_any_timing_spec && working.profiles.contains(ProfileFlag::Time)))
     {
         report.record(
             caps.pass,
@@ -159,6 +153,8 @@ pub(crate) fn collect_export_degradations(
             "transition timing intervals dropped by target format",
         );
     }
+
+    let dropped_time = (!caps.transition_time).then_some(ProfileFlag::Time);
 
     let has_arc_time = working.profiles.contains(ProfileFlag::ArcTime)
         || working
@@ -184,7 +180,7 @@ pub(crate) fn collect_export_degradations(
     if !caps.age_memory && has_age_memory {
         report.record(
             caps.pass,
-            None,
+            dropped_time,
             ApproximationKind::Incomplete,
             "AgeMemory/stopwatch clock policy is not supported by target format",
         );
@@ -199,7 +195,7 @@ pub(crate) fn collect_export_degradations(
     if !caps.resampling && has_resampling {
         report.record(
             caps.pass,
-            None,
+            dropped_time,
             ApproximationKind::Incomplete,
             "Resampling clock policy is not supported by target format",
         );
@@ -213,7 +209,7 @@ pub(crate) fn collect_export_degradations(
     if !caps.core && has_core {
         report.record(
             caps.pass,
-            None,
+            dropped_time,
             ApproximationKind::Incomplete,
             "PTPN core bindings are not supported by target format",
         );
@@ -227,7 +223,7 @@ pub(crate) fn collect_export_degradations(
     if !caps.urgent && has_urgent {
         report.record(
             caps.pass,
-            None,
+            dropped_time,
             ApproximationKind::OverApprox,
             "transition urgency flag dropped by target format",
         );

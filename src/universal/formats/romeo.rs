@@ -73,7 +73,17 @@ impl ExternalCodec for RomeoCodec {
                 &transition.kind.label
             };
             let (interval, stopwatch) = match &transition.kind.timing {
-                Some(ts) => (ts.interval, ts.policy == ClockPolicy::AgeMemory),
+                Some(ts) => {
+                    if !ts.interval.is_valid() {
+                        return Err(CodecError::InvalidModel {
+                            detail: format!(
+                                "transition '{}' has invalid firing interval",
+                                transition.name
+                            ),
+                        });
+                    }
+                    (ts.interval, ts.policy == ClockPolicy::AgeMemory)
+                }
                 None => (Interval::unbounded(0), false),
             };
             let (lft, lft_open) = match interval.upper {
@@ -145,6 +155,18 @@ impl ExternalCodec for RomeoCodec {
                 format: ROMEO_FORMAT,
                 detail: "<place> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: ROMEO_FORMAT,
+                    detail: "<place> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.place_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: ROMEO_FORMAT,
+                    detail: format!("duplicate place id '{ext}'"),
+                });
+            }
             let label = place.attr("label").unwrap_or(ext);
             let marking = match place.attr("initialMarking") {
                 Some(raw) => raw.parse::<usize>().map_err(|_| CodecError::ParseError {
@@ -162,6 +184,18 @@ impl ExternalCodec for RomeoCodec {
                 format: ROMEO_FORMAT,
                 detail: "<transition> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: ROMEO_FORMAT,
+                    detail: "<transition> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.transition_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: ROMEO_FORMAT,
+                    detail: format!("duplicate transition id '{ext}'"),
+                });
+            }
             let label = transition.attr("label").unwrap_or(ext);
             let eft = match transition.attr("eft") {
                 Some(raw) => raw.parse::<u64>().map_err(|_| CodecError::ParseError {
@@ -232,10 +266,42 @@ impl ExternalCodec for RomeoCodec {
                 None => 1,
             };
             match arc.attr("type").unwrap_or("PlaceTransition") {
-                "PlaceTransition" => builder.add_input(pid, tid, weight),
-                "TransitionPlace" => builder.add_output(tid, pid, weight),
-                "read" => builder.add_read(pid, tid, weight),
-                "logicalInhibitor" | "inhibitor" => builder.add_inhibitor(pid, tid, weight),
+                "PlaceTransition" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ROMEO_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_input(pid, tid, weight);
+                }
+                "TransitionPlace" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ROMEO_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_output(tid, pid, weight);
+                }
+                "read" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ROMEO_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_read(pid, tid, weight);
+                }
+                "logicalInhibitor" | "inhibitor" => {
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: ROMEO_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
+                    builder.add_inhibitor(pid, tid, weight);
+                }
                 "reset" => builder.add_reset(pid, tid),
                 other => {
                     return Err(CodecError::ParseError {

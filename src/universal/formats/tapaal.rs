@@ -100,11 +100,17 @@ impl ExternalCodec for TapaalCodec {
                     ),
                 });
             };
-            let age = arc
-                .kind
-                .timing
-                .and_then(|at| at.age_interval)
-                .map(format_interval_std);
+            let age = match arc.kind.timing.and_then(|at| at.age_interval) {
+                Some(iv) => {
+                    if !iv.is_valid() {
+                        return Err(CodecError::InvalidModel {
+                            detail: "arc has invalid age interval".to_string(),
+                        });
+                    }
+                    Some(format_interval_std(iv))
+                }
+                None => None,
+            };
             match arc.direction {
                 ArcDir::Input => {
                     let insc = age.unwrap_or_else(|| "[0,inf)".to_string());
@@ -166,6 +172,18 @@ impl ExternalCodec for TapaalCodec {
                 format: TAPAAL_FORMAT,
                 detail: "<place> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: TAPAAL_FORMAT,
+                    detail: "<place> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.place_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: TAPAAL_FORMAT,
+                    detail: format!("duplicate place id '{ext}'"),
+                });
+            }
             let label = place.attr("name").unwrap_or(ext);
             let marking = match place.attr("initialMarking") {
                 Some(raw) => raw.parse::<usize>().map_err(|_| CodecError::ParseError {
@@ -183,6 +201,18 @@ impl ExternalCodec for TapaalCodec {
                 format: TAPAAL_FORMAT,
                 detail: "<transition> missing 'id' attribute".to_string(),
             })?;
+            if ext.is_empty() {
+                return Err(CodecError::ParseError {
+                    format: TAPAAL_FORMAT,
+                    detail: "<transition> has empty 'id' attribute".to_string(),
+                });
+            }
+            if id_map.transition_id(ext).is_some() {
+                return Err(CodecError::ParseError {
+                    format: TAPAAL_FORMAT,
+                    detail: format!("duplicate transition id '{ext}'"),
+                });
+            }
             let label = transition.attr("name").unwrap_or(ext);
             let urgent = transition.attr("urgent") == Some("true");
             let tid = if urgent {
@@ -225,6 +255,12 @@ impl ExternalCodec for TapaalCodec {
                         })?,
                         None => 1,
                     };
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: TAPAAL_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
                     let age = match child.attr("inscription") {
                         Some(raw) => Some(parse_interval_std(raw).map_err(|detail| {
                             CodecError::ParseError {
@@ -271,6 +307,12 @@ impl ExternalCodec for TapaalCodec {
                         })?,
                         None => 1,
                     };
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: TAPAAL_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
                     builder.add_output(tid, pid, weight);
                 }
                 "inhibitorArc" => {
@@ -301,6 +343,12 @@ impl ExternalCodec for TapaalCodec {
                         })?,
                         None => 1,
                     };
+                    if weight == 0 {
+                        return Err(CodecError::ParseError {
+                            format: TAPAAL_FORMAT,
+                            detail: "arc weight must be at least 1".to_string(),
+                        });
+                    }
                     builder.add_inhibitor(pid, tid, weight);
                 }
                 _ => {}
