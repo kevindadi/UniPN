@@ -564,7 +564,11 @@ fn check_ctl_and_ltl_wrappers_on_petri_net() {
     b.add_output(t_rel, lock, 1);
 
     let model = b.build_model();
-    let graph = explore(&model.net, model.initial, &AnalysisConfig::default());
+    let graph = explore(
+        &model.net,
+        model.initial_count_marking().unwrap(),
+        &AnalysisConfig::default(),
+    );
 
     let eval_state = |m: &unipn::Marking, a: &String| match a.as_str() {
         "held" => m.tokens(lock) == 0,

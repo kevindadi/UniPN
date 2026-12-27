@@ -92,9 +92,10 @@ proptest! {
             max_states: 512,
             ..AnalysisConfig::default()
         };
-        let prio_g = explore(&disc.net.with_priority(), disc.initial.clone(), &cfg);
+        let disc_init = disc.initial_count_marking().unwrap();
+        let prio_g = explore(&disc.net.with_priority(), disc_init.clone(), &cfg);
         let (relaxed, _) = disc.forget_priorities();
-        let relax_g = explore(&relaxed.net, relaxed.initial.clone(), &cfg);
+        let relax_g = explore(&relaxed.net, relaxed.initial_count_marking().unwrap(), &cfg);
         if !prio_g.truncated && !relax_g.truncated {
             let relax_set: BTreeSet<Marking> = relax_g.states.iter().cloned().collect();
             for m in &prio_g.states {
@@ -111,7 +112,7 @@ proptest! {
             &TapaalCodec,
             &OrisCodec,
         ];
-        let orig_g = explore(&disc.net, disc.initial.clone(), &cfg);
+        let orig_g = explore(&disc.net, disc_init.clone(), &cfg);
         for codec in codecs {
             if let Ok((text, _, exp_deg)) = codec.export(&disc)
                 && exp_deg.is_exact()
@@ -121,7 +122,7 @@ proptest! {
                 prop_assert_eq!(imp.net.num_places(), disc.net.num_places());
                 prop_assert_eq!(imp.net.num_transitions(), disc.net.num_transitions());
                 if !orig_g.truncated {
-                    let imp_g = explore(&imp.net, imp.initial.clone(), &cfg);
+                    let imp_g = explore(&imp.net, imp.initial_count_marking().unwrap(), &cfg);
                     if !imp_g.truncated {
                         prop_assert_eq!(imp_g.state_count(), orig_g.state_count());
                     }

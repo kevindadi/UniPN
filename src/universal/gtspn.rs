@@ -15,7 +15,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::interval::{Interval, UpperBound};
+use super::interval::{Interval, ParamInterval, UpperBound};
 
 use super::profile::ApproximationKind;
 
@@ -207,6 +207,9 @@ pub struct TimingSpec {
     /// Static firing interval; defaults to `distribution.support()` when built
     /// via [`TimingSpec::from_distribution`].
     pub interval: Interval,
+    /// Optional symbolic parametric firing interval (instantiated via `UniversalModel::instantiate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_interval: Option<ParamInterval>,
     /// Optional processor/core binding (PTPN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<i32>,
@@ -226,6 +229,7 @@ impl TimingSpec {
     pub fn interval(interval: Interval) -> Self {
         Self {
             interval,
+            param_interval: None,
             core: None,
             policy: ClockPolicy::EnablingMemory,
             urgent: false,
@@ -243,6 +247,7 @@ impl TimingSpec {
         Ok((
             Self {
                 interval,
+                param_interval: None,
                 core: None,
                 policy: ClockPolicy::EnablingMemory,
                 urgent: false,
@@ -250,6 +255,12 @@ impl TimingSpec {
             },
             approx,
         ))
+    }
+
+    /// Attach a symbolic parametric firing interval.
+    pub fn with_param_interval(mut self, interval: ParamInterval) -> Self {
+        self.param_interval = Some(interval);
+        self
     }
 
     /// Set the optional core binding (PTPN).
@@ -273,6 +284,12 @@ impl TimingSpec {
     /// Validate the firing interval and optional stochastic distribution.
     pub fn validate(&self) -> Result<(), DistributionError> {
         if !self.interval.is_valid() {
+            return Err(DistributionError::InvalidBounds);
+        }
+        if let Some(pi) = &self.param_interval
+            && !pi.has_params()
+            && pi.as_concrete().is_err()
+        {
             return Err(DistributionError::InvalidBounds);
         }
         if let Some(distribution) = &self.distribution {

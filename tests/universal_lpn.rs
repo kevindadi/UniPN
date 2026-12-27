@@ -97,13 +97,14 @@ fn universal_lpn_reject_capacity_and_priority_view() {
     b.add_output(t_low, end, 1);
 
     let model = b.build_model();
-    assert!(!model.net.can_fire(&model.initial, t_high));
-    assert!(model.net.can_fire(&model.initial, t_low));
+    let init = model.initial_count_marking().unwrap();
+    assert!(!model.net.can_fire(&init, t_high));
+    assert!(model.net.can_fire(&init, t_low));
 
     let pview = model.net.with_priority();
-    assert_eq!(pview.enabled(&model.initial), vec![t_low]);
+    assert_eq!(pview.enabled(&init), vec![t_low]);
 
-    let graph = explore(&pview, model.initial.clone(), &AnalysisConfig::default());
+    let graph = explore(&pview, init, &AnalysisConfig::default());
     assert!(find_deadlocks(&graph, |m| model.net.is_deadlock(m)).is_empty());
 
     let (relaxed, step) = model.forget_priorities();

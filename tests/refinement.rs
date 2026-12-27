@@ -198,7 +198,7 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     let spec_model = sb.build_model();
     let spec_graph = explore(
         &spec_model.net,
-        spec_model.initial.clone(),
+        spec_model.initial_count_marking().unwrap(),
         &AnalysisConfig::default(),
     );
 
@@ -228,7 +228,7 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     let impl_model = ib.build_model();
     let impl_graph = explore(
         &impl_model.net,
-        impl_model.initial.clone(),
+        impl_model.initial_count_marking().unwrap(),
         &AnalysisConfig::default(),
     );
 

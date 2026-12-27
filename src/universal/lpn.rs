@@ -11,13 +11,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::net::{
-    ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TransitionId, TransitionRole,
+    ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TokenBag, TransitionId,
+    TransitionRole,
 };
 
-use super::expr::{BoolExpr, VarUpdate};
+use super::expr::{BoolExpr, DataVal, Expr, VarUpdate};
 use super::gtspn::{ArcTiming, Distribution, DistributionError, TimingSpec};
 use super::hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
 use super::interval::Interval;
+use super::param::{ParamSpec, TokenInit};
 use super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
 /// How a bounded place responds when a transition tries to push its token
@@ -285,62 +287,98 @@ impl UniversalArc {
 /// and [`UniversalArc`].
 pub type UniversalNet = Net<UniversalPlace, UniversalTransition, UniversalArc>;
 
-/// Self-contained universal model: net structure, initial marking, active
-/// [`UnipnProfile`], optional [`DataStoreSpec`], and accumulated
-/// [`DegradationReport`].
+/// Self-contained universal model: net structure, unified initial marking
+/// ([`TokenInit`]), active [`UnipnProfile`], optional [`DataStoreSpec`],
+/// optional [`ParamSpec`], and accumulated [`DegradationReport`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UniversalModel {
     pub net: UniversalNet,
-    pub initial: Marking,
+    pub initial: Marking<TokenInit>,
     pub profiles: UnipnProfile,
     #[serde(default, skip_serializing_if = "DataStoreSpec::is_empty")]
     pub data_store: DataStoreSpec,
+    #[serde(default, skip_serializing_if = "ParamSpec::is_empty")]
+    pub param_spec: ParamSpec,
     #[serde(default)]
     pub degradations: DegradationReport,
 }
 
 impl UniversalModel {
     /// Create a model from `net` and `initial`, inferring active flags
-    /// and starting with an empty [`DataStoreSpec`] and [`DegradationReport`].
-    pub fn new(net: UniversalNet, initial: Marking) -> Self {
-        let profiles = Self::infer_profile(&net);
+    /// and starting with empty [`DataStoreSpec`], [`ParamSpec`], and [`DegradationReport`].
+    pub fn new(net: UniversalNet, initial: impl Into<Marking<TokenInit>>) -> Self {
+        let initial = initial.into();
+        let data_store = DataStoreSpec::default();
+        let param_spec = ParamSpec::default();
+        let profiles = Self::infer_profile_with_store(&net, &initial, &data_store, &param_spec);
         Self {
             net,
             initial,
             profiles,
-            data_store: DataStoreSpec::default(),
+            data_store,
+            param_spec,
             degradations: DegradationReport::new(),
         }
     }
 
     /// Create a model with an explicit [`UnipnProfile`] and empty
-    /// [`DataStoreSpec`] and [`DegradationReport`].
-    pub fn with_profiles(net: UniversalNet, initial: Marking, profiles: UnipnProfile) -> Self {
+    /// [`DataStoreSpec`], [`ParamSpec`], and [`DegradationReport`].
+    pub fn with_profiles(
+        net: UniversalNet,
+        initial: impl Into<Marking<TokenInit>>,
+        profiles: UnipnProfile,
+    ) -> Self {
         Self {
             net,
-            initial,
+            initial: initial.into(),
             profiles,
             data_store: DataStoreSpec::default(),
+            param_spec: ParamSpec::default(),
             degradations: DegradationReport::new(),
         }
     }
 
-    /// Attach an initial [`DataStoreSpec`] and union any inferred color/data
-    /// flags into `self.profiles` without clearing caller-supplied flags.
+    /// Attach an initial [`DataStoreSpec`] and union any inferred flags
+    /// into `self.profiles` without clearing caller-supplied flags.
     pub fn with_data_store(mut self, store: DataStoreSpec) -> Self {
-        let inferred = Self::infer_profile_with_store(&self.net, &store);
+        let inferred =
+            Self::infer_profile_with_store(&self.net, &self.initial, &store, &self.param_spec);
         self.profiles |= inferred;
         self.data_store = store;
         self
     }
 
-    /// Infer the feature flags actually used by `net`.
-    pub fn infer_profile(net: &UniversalNet) -> UnipnProfile {
-        Self::infer_profile_with_store(net, &DataStoreSpec::default())
+    /// Attach a [`ParamSpec`] and union any inferred flags into `self.profiles`.
+    pub fn with_param_spec(mut self, spec: ParamSpec) -> Self {
+        let inferred =
+            Self::infer_profile_with_store(&self.net, &self.initial, &self.data_store, &spec);
+        self.profiles |= inferred;
+        self.param_spec = spec;
+        self
     }
 
-    /// Infer the feature flags actually used by `net` and `store`.
-    pub fn infer_profile_with_store(net: &UniversalNet, store: &DataStoreSpec) -> UnipnProfile {
+    /// Project the initial marking to discrete token counts (`None` if any place is symbolic).
+    pub fn initial_count_marking(&self) -> Option<Marking<usize>> {
+        self.initial.to_count_marking()
+    }
+
+    /// Infer the feature flags actually used by `net`.
+    pub fn infer_profile(net: &UniversalNet) -> UnipnProfile {
+        Self::infer_profile_with_store(
+            net,
+            &Marking::new(Vec::new()),
+            &DataStoreSpec::default(),
+            &ParamSpec::default(),
+        )
+    }
+
+    /// Infer the feature flags actually used by `net`, `initial`, `store`, and `param_spec`.
+    pub fn infer_profile_with_store(
+        net: &UniversalNet,
+        initial: &Marking<TokenInit>,
+        store: &DataStoreSpec,
+        param_spec: &ParamSpec,
+    ) -> UnipnProfile {
         let mut profile = UnipnProfile::PT;
 
         let has_labels_or_roles = net
@@ -398,7 +436,7 @@ impl UniversalModel {
                 .arcs()
                 .iter()
                 .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_color))
-            || store.has_colored_tokens();
+            || initial.0.iter().any(TokenInit::has_colored_tokens);
         if has_color {
             profile.insert(ProfileFlag::Color);
         }
@@ -416,14 +454,74 @@ impl UniversalModel {
             profile.insert(ProfileFlag::Data);
         }
 
+        let has_params = !param_spec.is_empty()
+            || initial.0.iter().any(TokenInit::has_params)
+            || net.transitions.iter().any(|t| {
+                t.kind
+                    .timing
+                    .as_ref()
+                    .and_then(|ts| ts.param_interval.as_ref())
+                    .is_some_and(|pi| pi.has_params())
+                    || t.kind
+                        .data
+                        .as_ref()
+                        .is_some_and(|d| d.has_params())
+            })
+            || net
+                .arcs()
+                .iter()
+                .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_params));
+        if has_params {
+            profile.insert(ProfileFlag::Parametric);
+        }
+
         profile
     }
 }
 
-/// Builder alias for constructing a [`UniversalModel`].
-pub type UniversalBuilder = NetBuilder<UniversalPlace, UniversalTransition, UniversalArc, ()>;
+/// Builder alias for constructing a [`UniversalModel`] with unified [`TokenInit`] slots.
+pub type UniversalBuilder = NetBuilder<UniversalPlace, UniversalTransition, UniversalArc, (), TokenInit>;
 
 impl UniversalBuilder {
+    /// Add a place holding `tokens` ordinary black-dot tokens.
+    pub fn add_marked_place(
+        &mut self,
+        name: impl Into<String>,
+        kind: UniversalPlace,
+        tokens: usize,
+    ) -> PlaceId {
+        self.add_place_with_tokens(name, kind, TokenInit::Count(tokens))
+    }
+
+    /// Add a place initialized with a concrete typed/numeric [`TokenBag<DataVal>`].
+    pub fn add_bag_place(
+        &mut self,
+        name: impl Into<String>,
+        kind: UniversalPlace,
+        bag: TokenBag<DataVal>,
+    ) -> PlaceId {
+        self.add_place_with_tokens(name, kind, TokenInit::Bag(bag))
+    }
+
+    /// Add a place initialized with a symbolic token-count expression.
+    pub fn add_symbolic_place(
+        &mut self,
+        name: impl Into<String>,
+        kind: UniversalPlace,
+        count: Expr,
+    ) -> PlaceId {
+        self.add_place_with_tokens(name, kind, TokenInit::Symbolic(count))
+    }
+
+    /// Overwrite the initial token count of `place`.
+    pub fn set_initial_tokens(&mut self, place: PlaceId, tokens: usize) {
+        let _ = self.set_initial_slot(place, TokenInit::Count(tokens));
+    }
+
+    /// Return a copy of the initial [`TokenInit`] marking.
+    pub fn initial_marking(&self) -> Marking<TokenInit> {
+        self.initial_slots()
+    }
     /// Add a labeled, unbounded place holding `tokens`.
     pub fn add_labeled_place(
         &mut self,

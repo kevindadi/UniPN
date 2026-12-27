@@ -12,6 +12,7 @@ use super::lpn::{
     CapacityPolicy, UniversalArc, UniversalModel, UniversalNet, UniversalPlace,
     UniversalTransition,
 };
+use super::param::{ParamSpec, TokenInit};
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag};
 
 fn lift_arcs<AK>(net: &Net<impl Sized, impl Sized, AK>) -> Vec<Arc<UniversalArc>> {
@@ -224,14 +225,74 @@ impl UniversalModel {
         (out, step_report)
     }
 
-    /// Strip token color sorts, colored arc expressions, and initial colored
-    /// tokens while preserving data guards, updates, and variable bindings.
+    /// Strip uninstantiated symbolic parameters, replacing symbolic initial
+    /// markings with `Count(0)` and clearing `param_spec` / `param_interval`.
+    /// Records [`ApproximationKind::Incomplete`] whenever parametric content is dropped.
+    pub fn forget_parametric(&self) -> (Self, DegradationReport) {
+        let mut out = self.clone();
+        let mut step_report = DegradationReport::new();
+
+        let mut had_params = out.profiles.contains(ProfileFlag::Parametric)
+            || !out.param_spec.is_empty();
+        out.param_spec = ParamSpec::new();
+
+        for slot in &mut out.initial.0 {
+            if matches!(slot, TokenInit::Symbolic(_)) {
+                had_params = true;
+                *slot = TokenInit::Count(0);
+            }
+        }
+        for transition in &mut out.net.transitions {
+            if let Some(timing) = &mut transition.kind.timing
+                && timing.param_interval.take().is_some()
+            {
+                had_params = true;
+            }
+            if let Some(data) = &mut transition.kind.data
+                && data.has_params()
+            {
+                had_params = true;
+            }
+        }
+        if out
+            .net
+            .arcs()
+            .iter()
+            .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_params))
+        {
+            had_params = true;
+        }
+
+        if had_params {
+            out.profiles.remove(ProfileFlag::Parametric);
+            step_report.record(
+                "forget_parametric",
+                Some(ProfileFlag::Parametric),
+                ApproximationKind::Incomplete,
+                "uninstantiated symbolic parameters dropped before concrete projection",
+            );
+        }
+
+        out.degradations.extend(step_report.clone());
+        (out, step_report)
+    }
+
+    /// Strip token color sorts, colored arc expressions, structured colored
+    /// input/output terms, and colored initial token bags while preserving
+    /// discrete counts, data guards, updates, and variable bindings.
     pub fn forget_color(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
-        let mut had_color = out.data_store.has_colored_tokens();
-        out.data_store.initial_tokens.clear();
+        let mut had_color = false;
+        for slot in &mut out.initial.0 {
+            if let TokenInit::Bag(bag) = slot {
+                if bag.distinct_values().any(|v| *v != super::expr::DataVal::Unit) {
+                    had_color = true;
+                }
+                *slot = TokenInit::Count(bag.total_count());
+            }
+        }
 
         for place in &mut out.net.places {
             if let Some(sort) = place.kind.color_sort.take()
@@ -247,10 +308,12 @@ impl UniversalModel {
             .iter()
             .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_color));
         let needs_arc_rewrite = out.net.arcs().iter().any(|arc| {
-            arc.kind
-                .data
-                .as_ref()
-                .is_some_and(|d| d.has_color() || d.is_empty())
+            arc.kind.data.as_ref().is_some_and(|d| {
+                d.has_color()
+                    || !d.input_patterns.is_empty()
+                    || !d.output_terms.is_empty()
+                    || d.is_empty()
+            })
         });
         if has_arc_color {
             had_color = true;
@@ -260,6 +323,8 @@ impl UniversalModel {
             for arc in &mut arcs {
                 if let Some(spec) = &mut arc.kind.data {
                     spec.arc_expr = None;
+                    spec.input_patterns.clear();
+                    spec.output_terms.clear();
                     if spec.is_empty() {
                         arc.kind.data = None;
                     }
@@ -274,7 +339,7 @@ impl UniversalModel {
                 "forget_color",
                 Some(ProfileFlag::Color),
                 ApproximationKind::OverApprox,
-                "colored token sorts, arc expressions, and initial colored tokens dropped",
+                "colored token sorts, arc expressions, and colored token bags dropped",
             );
         }
 
@@ -322,11 +387,13 @@ impl UniversalModel {
         (out, step_report)
     }
 
-    /// Strip all non-LPN profile flags and payloads (`Stochastic`, `Time`,
-    /// `ArcTime`, `Data`, `Color`), returning the relaxed model and the
+    /// Strip all non-LPN profile flags and payloads (`Parametric`, `Stochastic`,
+    /// `Time`, `ArcTime`, `Data`, `Color`), returning the relaxed model and the
     /// degradation entries introduced by this step.
     pub fn forget_to_lpn(&self) -> (Self, DegradationReport) {
-        let (untimed, mut step_report) = self.forget_timing();
+        let (concrete, mut step_report) = self.forget_parametric();
+        let (untimed, time_step) = concrete.forget_timing();
+        step_report.extend(time_step);
         let (no_data, data_step) = untimed.forget_data();
         step_report.extend(data_step);
         let (mut out, color_step) = no_data.forget_color();
@@ -341,13 +408,15 @@ impl UniversalModel {
     /// suitable for [`crate::analysis::tpn::state_class_graph`], returning the
     /// relaxed model and the cumulative [`DegradationReport`].
     ///
-    /// Stochastic densities, data/color payloads, priorities, arc age
-    /// intervals, non-enabling clock policies, core bindings, urgency, place
-    /// capacities, and broadcast arcs are reported explicitly rather than
-    /// dropped silently.
+    /// Uninstantiated parameters, stochastic densities, data/color payloads,
+    /// priorities, arc age intervals, non-enabling clock policies, core bindings,
+    /// urgency, place capacities, and broadcast arcs are reported explicitly
+    /// rather than dropped silently.
     pub fn to_timed_skeleton(&self) -> (Self, DegradationReport) {
         let mut report = self.degradations.clone();
-        let (no_stoch, stoch_step) = self.forget_stochastic();
+        let (concrete, param_step) = self.forget_parametric();
+        report.extend(param_step);
+        let (no_stoch, stoch_step) = concrete.forget_stochastic();
         report.extend(stoch_step);
         let (no_data, data_step) = no_stoch.forget_data();
         report.extend(data_step);

@@ -37,8 +37,10 @@ pub enum ProfileFlag {
     Stochastic,
     /// Colored token sorts and multiset arc expressions (reserved for CPN).
     Color,
-    /// Variables, guards, updates, and scopes (reserved for HLPN).
+    /// Variables, guards, updates, and scopes (CPN/HLPN).
     Data,
+    /// Symbolic parameters in initial markings, capacities, weights, guards, or timing bounds.
+    Parametric,
 }
 
 impl ProfileFlag {
@@ -53,6 +55,7 @@ impl ProfileFlag {
         Self::Stochastic,
         Self::Color,
         Self::Data,
+        Self::Parametric,
     ];
 
     /// The single-bit mask corresponding to this flag.
@@ -67,6 +70,7 @@ impl ProfileFlag {
             Self::Stochastic => 1 << 6,
             Self::Color => 1 << 7,
             Self::Data => 1 << 8,
+            Self::Parametric => 1 << 9,
         }
     }
 }
@@ -193,6 +197,11 @@ impl UnipnProfile {
     /// Whether color sorts or data guards/updates are present.
     pub const fn has_color_or_data(self) -> bool {
         self.contains(ProfileFlag::Color) || self.contains(ProfileFlag::Data)
+    }
+
+    /// Whether uninstantiated symbolic parameters are present.
+    pub const fn has_parametric(self) -> bool {
+        self.contains(ProfileFlag::Parametric)
     }
 }
 

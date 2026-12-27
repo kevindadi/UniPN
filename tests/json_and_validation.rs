@@ -4,15 +4,15 @@ use unipn::{
     BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CmpOp, CodecError, ColorSort, ControlSub,
     DataStoreSpec, DataVal, Distribution, Expr, ExternalCodec, Interval, Marking,
     ObligationReport, OrisCodec, PlaceId, PlaceRoleTag, PnBackend, PnmlCodec, ProfileFlag,
-    QuerySpec, RomeoCodec, StutteringResult, TapaalCodec, TimingSpec, TransitionDataSpec,
-    TransitionId, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope, UnipnReportEnvelope,
-    UniversalArc, UniversalBuilder, UniversalModel, UniversalNet, UniversalPlace,
-    UniversalTransition, Val, ValidationError, VarUpdate,
+    QuerySpec, RomeoCodec, StutteringResult, TapaalCodec, TimingSpec, TokenBag, TokenInit,
+    TransitionDataSpec, TransitionId, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope,
+    UnipnReportEnvelope, UniversalArc, UniversalBuilder, UniversalModel, UniversalNet,
+    UniversalPlace, UniversalTransition, Val, ValidationError, VarUpdate,
 };
 
 fn build_full_profile_model() -> UniversalModel {
     let mut b = UniversalBuilder::new();
-    let p0 = b.add_marked_place(
+    let p0 = b.add_bag_place(
         "p0",
         UniversalPlace::labeled("Ready")
             .with_role(PlaceRoleTag::Control(ControlSub::FunctionStart))
@@ -20,7 +20,7 @@ fn build_full_profile_model() -> UniversalModel {
                 domain: Some((0, 4)),
             })
             .with_capacity(Some(2), CapacityPolicy::Reject),
-        1,
+        TokenBag::singleton(DataVal::int(0)),
     );
     let p1 = b.add_marked_place(
         "p1",
@@ -82,10 +82,12 @@ fn build_full_profile_model() -> UniversalModel {
     let mut store = DataStoreSpec::new();
     store.init_vars.insert("x".into(), DataVal::int(0));
     store.domains.insert("x".into(), (0, 4));
-    store.initial_tokens.insert(p0, vec![DataVal::int(0)]);
     let model = b.build_model().with_data_store(store);
 
     for flag in ProfileFlag::ALL {
+        if *flag == ProfileFlag::Parametric {
+            continue;
+        }
         assert!(
             model.profiles.contains(*flag),
             "expected profile flag {flag:?} to be active"
@@ -129,7 +131,7 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
 
     // MarkingLengthMismatch
     let mut m = valid.clone();
-    m.initial = Marking::new(vec![1]);
+    m.initial = Marking::new(vec![TokenInit::Count(1)]);
     assert!(
         m.validate_all()
             .contains(&ValidationError::MarkingLengthMismatch {
@@ -158,7 +160,7 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
         0,
         UniversalArc::default().with_timing(ArcTiming::age(Interval::right_open(2, 2))),
     );
-    let bad = UniversalModel::new(bad_net, Marking::new(vec![0]));
+    let bad = UniversalModel::new(bad_net, Marking::new(vec![TokenInit::Count(0)]));
     let errs = bad.validate_all();
     assert!(errs.contains(&ValidationError::UnknownArcPlace {
         arc_index: 0,
@@ -211,18 +213,21 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
             })
     );
 
-    // UnknownInitialTokenPlace
+    // InvalidParamSort & UnknownSymbolicCapacityPlace
     let mut m = valid;
-    m.data_store
-        .initial_tokens
-        .insert(PlaceId(12), vec![DataVal::bool(true)]);
-    assert!(
-        m.validate_all()
-            .contains(&ValidationError::UnknownInitialTokenPlace {
-                place: PlaceId(12),
-                num_places: 3
-            })
-    );
+    m.param_spec
+        .declare("bad_p", ColorSort::Enum(vec![]), None);
+    m.param_spec
+        .symbolic_capacities
+        .insert(PlaceId(12), Expr::const_int(3));
+    let perrs = m.validate_all();
+    assert!(perrs.contains(&ValidationError::InvalidParamSort {
+        param: "bad_p".into()
+    }));
+    assert!(perrs.contains(&ValidationError::UnknownSymbolicCapacityPlace {
+        place: PlaceId(12),
+        num_places: 3
+    }));
 }
 
 #[test]
@@ -352,7 +357,7 @@ fn json_codec_lossless_round_trip_and_rejection_cases() {
 
     // Structurally corrupt model rejected on import.
     let mut corrupt = model;
-    corrupt.initial = Marking::new(vec![1]);
+    corrupt.initial = Marking::new(vec![TokenInit::Count(1)]);
     let corrupt_json = serde_json::to_string(&UnipnJsonEnvelope::new(corrupt)).unwrap();
     assert!(matches!(
         codec.import(&corrupt_json),

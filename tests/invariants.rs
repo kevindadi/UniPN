@@ -130,7 +130,8 @@ fn philosophers(n: usize) -> (UniversalNet, Marking) {
         b.add_output(release, fork[next], 1);
     }
     let m = b.build_model();
-    (m.net, m.initial)
+    let init = m.initial_count_marking().unwrap();
+    (m.net, init)
 }
 
 #[test]
@@ -389,7 +390,7 @@ fn read_and_inhibitor_arcs_leave_p_semiflows_invariant() {
     b.add_inhibitor(stop, t, 1);
     let m = b.build_model();
 
-    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial, |mk| mk);
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial_count_marking().unwrap(), |mk| mk);
     assert_eq!(statuses.len(), 3);
     assert!(statuses.iter().all(|(_, s)| *s == InvariantStatus::Holds));
 }
@@ -410,14 +411,15 @@ fn a_reset_arc_in_the_support_breaks_the_invariant() {
     b.add_output(v, d, 1);
     b.add_reset(bb, v);
     let m = b.build_model();
+    let init = m.initial_count_marking().unwrap();
 
-    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
+    let statuses = assert_invariants_hold(&m.net, &m.net, init.clone(), |mk| mk);
     let ab = &statuses
         .iter()
         .find(|(y, _)| y.coefficient(a) == 1)
         .unwrap();
     assert_eq!(ab.1, InvariantStatus::ResetInSupport(vec![bb]));
-    assert!(varies(&m.net, m.initial, &ab.0), "the reset really does break a + b");
+    assert!(varies(&m.net, init, &ab.0), "the reset really does break a + b");
     let cd = &statuses
         .iter()
         .find(|(y, _)| y.coefficient(c) == 1)
@@ -435,13 +437,14 @@ fn clamping_breaks_an_invariant_the_bound_cannot_prove() {
     b.add_input(p, t, 1);
     b.add_output(t, q, 1);
     let m = b.build_model();
+    let init = m.initial_count_marking().unwrap();
 
-    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
+    let statuses = assert_invariants_hold(&m.net, &m.net, init.clone(), |mk| mk);
     assert_eq!(statuses.len(), 1);
     let (y, status) = &statuses[0];
     assert_eq!(y.entries(), [(p, 1), (q, 1)]);
     assert_eq!(status, &InvariantStatus::CapacityUnproven(vec![q]));
-    assert!(varies(&m.net, m.initial, y), "clamping really does lose a token");
+    assert!(varies(&m.net, init, y), "clamping really does lose a token");
 }
 
 fn mutex_net(lock_capacity: Option<usize>) -> (UniversalNet, Marking) {
@@ -471,7 +474,8 @@ fn mutex_net(lock_capacity: Option<usize>) -> (UniversalNet, Marking) {
         b.add_output(leave, lock, 1);
     }
     let m = b.build_model();
-    (m.net, m.initial)
+    let init = m.initial_count_marking().unwrap();
+    (m.net, init)
 }
 
 #[test]
@@ -496,21 +500,22 @@ fn a_rejecting_net_holds_an_invariant_the_conservative_check_cannot_prove() {
     b.add_input(crit, leave, 1);
     b.add_output(leave, idle, 1);
     b.add_output(leave, lock, 1);
-    let mut m = b.build_model();
+    let m = b.build_model();
+    let mut init = m.initial_count_marking().unwrap();
 
-    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
+    let statuses = assert_invariants_hold(&m.net, &m.net, init.clone(), |mk| mk);
     assert_eq!(statuses.len(), 2);
     assert!(statuses.iter().all(|(_, s)| *s == InvariantStatus::Holds));
 
-    m.initial.set(lock, 2);
-    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
+    init.set(lock, 2);
+    let statuses = assert_invariants_hold(&m.net, &m.net, init.clone(), |mk| mk);
     let (law, status) = statuses
         .iter()
         .find(|(y, _)| y.coefficient(lock) == 1)
         .unwrap();
     assert_eq!(status, &InvariantStatus::CapacityUnproven(vec![lock]));
-    let expected = law.weighted_sum(&m.initial).unwrap();
-    let graph = explore(&m.net, m.initial, &AnalysisConfig::default());
+    let expected = law.weighted_sum(&init).unwrap();
+    let graph = explore(&m.net, init, &AnalysisConfig::default());
     assert!(
         graph
             .states
@@ -566,7 +571,8 @@ fn lock_order() -> (UniversalNet, Marking) {
         }
     }
     let m = b.build_model();
-    (m.net, m.initial)
+    let init = m.initial_count_marking().unwrap();
+    (m.net, init)
 }
 
 #[test]

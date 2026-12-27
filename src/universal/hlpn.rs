@@ -11,8 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::expr::{BoolExpr, DataVal, VarUpdate};
-use crate::net::PlaceId;
+use super::expr::{BoolExpr, ConcreteVal, DataVal, Expr, VarUpdate};
 
 /// Token color sort carried by a [`UniversalPlace`](super::UniversalPlace).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,6 +50,90 @@ impl ColorSort {
     }
 }
 
+/// Input token pattern matched on a colored/numeric arc.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenPattern {
+    /// Bind one token value from the input place to variable `name`.
+    Bind(String),
+    /// Match tokens equal to an exact constant value.
+    Exact(DataVal),
+    /// Match any token value regardless of color (ordinary multiplicity).
+    Wildcard,
+}
+
+/// Structured input/read arc inscription supporting token binding and symbolic multiplicity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct InputArcTerm {
+    pub pattern: TokenPattern,
+    pub multiplicity: Expr,
+}
+
+impl InputArcTerm {
+    /// Match one token and bind its value to `var`.
+    pub fn bind(var: impl Into<String>) -> Self {
+        Self {
+            pattern: TokenPattern::Bind(var.into()),
+            multiplicity: Expr::const_int(1),
+        }
+    }
+
+    /// Match one token equal to `value`.
+    pub fn exact(value: DataVal) -> Self {
+        Self {
+            pattern: TokenPattern::Exact(value),
+            multiplicity: Expr::const_int(1),
+        }
+    }
+
+    /// Match `mult` tokens of any color.
+    pub fn wildcard(mult: Expr) -> Self {
+        Self {
+            pattern: TokenPattern::Wildcard,
+            multiplicity: mult,
+        }
+    }
+
+    /// Whether this term references a symbolic parameter.
+    pub fn has_params(&self) -> bool {
+        self.multiplicity.has_params()
+    }
+}
+
+/// Structured output arc inscription producing computed token values with multiplicity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TokenOutputTerm {
+    pub value: Expr,
+    pub multiplicity: Expr,
+}
+
+impl TokenOutputTerm {
+    /// Produce one token evaluated from `value`.
+    pub fn single(value: Expr) -> Self {
+        Self {
+            value,
+            multiplicity: Expr::const_int(1),
+        }
+    }
+
+    /// Produce `mult` colorless unit tokens.
+    pub fn unit_multiplicity(mult: Expr) -> Self {
+        Self {
+            value: Expr::Lit(super::expr::Val::Concrete(ConcreteVal::Unit)),
+            multiplicity: mult,
+        }
+    }
+
+    /// Whether this term produces a colored (non-unit) token value.
+    pub fn is_colored(&self) -> bool {
+        !matches!(self.value, Expr::Lit(super::expr::Val::Concrete(ConcreteVal::Unit)))
+    }
+
+    /// Whether this term references a symbolic parameter.
+    pub fn has_params(&self) -> bool {
+        self.value.has_params() || self.multiplicity.has_params()
+    }
+}
+
 /// Per-arc data and color inscription attached to a [`UniversalArc`](super::UniversalArc).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArcDataSpec {
@@ -66,9 +149,15 @@ pub struct ArcDataSpec {
     /// Variables havocked to `Unknown` when firing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub havoc_vars: Vec<String>,
-    /// Optional colored multiset / CPN arc expression.
+    /// Optional opaque colored multiset / CPN arc expression text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arc_expr: Option<String>,
+    /// Structured input/read token binding and multiplicity terms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_patterns: Vec<InputArcTerm>,
+    /// Structured output token value and multiplicity terms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_terms: Vec<TokenOutputTerm>,
 }
 
 impl ArcDataSpec {
@@ -121,14 +210,33 @@ impl ArcDataSpec {
             || !self.havoc_vars.is_empty()
     }
 
-    /// Whether this inscription carries a colored arc expression.
+    /// Whether this inscription carries any colored arc expression or token pattern/value.
     pub fn has_color(&self) -> bool {
         self.arc_expr.is_some()
+            || self
+                .input_patterns
+                .iter()
+                .any(|t| !matches!(t.pattern, TokenPattern::Wildcard))
+            || self.output_terms.iter().any(TokenOutputTerm::is_colored)
     }
 
-    /// Whether neither data nor color fields are populated.
+    /// Whether any embedded expression references a symbolic [`Expr::Param`].
+    pub fn has_params(&self) -> bool {
+        self.guard.as_ref().is_some_and(BoolExpr::has_params)
+            || self
+                .update
+                .as_ref()
+                .is_some_and(|u| u.values().any(Expr::has_params))
+            || self.input_patterns.iter().any(InputArcTerm::has_params)
+            || self.output_terms.iter().any(TokenOutputTerm::has_params)
+    }
+
+    /// Whether no data, color, or structured term fields are populated.
     pub fn is_empty(&self) -> bool {
-        !self.has_data() && !self.has_color()
+        !self.has_data()
+            && !self.has_color()
+            && self.input_patterns.is_empty()
+            && self.output_terms.is_empty()
     }
 }
 
@@ -172,6 +280,15 @@ impl TransitionDataSpec {
         self
     }
 
+    /// Whether any embedded guard or update references a symbolic [`Expr::Param`].
+    pub fn has_params(&self) -> bool {
+        self.guard.as_ref().is_some_and(BoolExpr::has_params)
+            || self
+                .update
+                .as_ref()
+                .is_some_and(|u| u.values().any(Expr::has_params))
+    }
+
     /// Whether no data fields are populated.
     pub fn is_empty(&self) -> bool {
         self.guard.is_none()
@@ -182,8 +299,10 @@ impl TransitionDataSpec {
     }
 }
 
-/// Initial variable store, bounded-integer domains, and colored control
-/// tokens carried by a [`UniversalModel`](super::UniversalModel).
+/// Initial variable store and bounded-integer domains carried by a
+/// [`UniversalModel`](super::UniversalModel). Initial tokens (ordinary counts,
+/// typed multisets, or symbolic expressions) live directly in
+/// `UniversalModel::initial: Marking<TokenInit>`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DataStoreSpec {
     /// Initial values of named variables.
@@ -192,9 +311,6 @@ pub struct DataStoreSpec {
     /// Inclusive integer bounds keeping variable state spaces finite.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub domains: BTreeMap<String, (i64, i64)>,
-    /// Initial colored tokens per place.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub initial_tokens: BTreeMap<PlaceId, Vec<DataVal>>,
 }
 
 impl DataStoreSpec {
@@ -208,14 +324,9 @@ impl DataStoreSpec {
         !self.init_vars.is_empty() || !self.domains.is_empty()
     }
 
-    /// Whether initial colored control tokens are present.
-    pub fn has_colored_tokens(&self) -> bool {
-        !self.initial_tokens.is_empty()
-    }
-
     /// Whether all fields are empty.
     pub fn is_empty(&self) -> bool {
-        !self.has_data() && !self.has_colored_tokens()
+        !self.has_data()
     }
 
     /// Whether every declared integer domain satisfies `lo <= hi`.

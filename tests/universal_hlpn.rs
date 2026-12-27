@@ -3,13 +3,18 @@ use std::collections::BTreeMap;
 use unipn::net::ArcDir;
 use unipn::{
     ApproximationKind, ArcDataSpec, BoolExpr, CmpOp, ColorSort, DataStoreSpec, DataVal, Expr, Op,
-    ProfileFlag, TransitionDataSpec, UniversalBuilder, UniversalModel, Val,
+    ProfileFlag, TokenBag, TransitionDataSpec, UniversalBuilder, UniversalModel, UniversalPlace,
+    Val,
 };
 
 #[test]
 fn color_and_data_profiles_forget_orthogonally() {
     let mut b = UniversalBuilder::new();
-    let p0 = b.add_colored_place("p0", "P0", 1, ColorSort::Int { domain: Some((0, 5)) });
+    let p0 = b.add_bag_place(
+        "p0",
+        UniversalPlace::labeled("P0").with_color_sort(ColorSort::Int { domain: Some((0, 5)) }),
+        TokenBag::singleton(DataVal::int(1)),
+    );
     let p1 = b.add_labeled_place("p1", "P1", 0);
     let t0 = b.add_labeled_transition("t0", "step");
 
@@ -33,7 +38,6 @@ fn color_and_data_profiles_forget_orthogonally() {
     let mut store = DataStoreSpec::new();
     store.init_vars.insert("x".to_string(), DataVal::int(0));
     store.domains.insert("x".to_string(), (0, 5));
-    store.initial_tokens.insert(p0, vec![DataVal::int(1)]);
     assert!(store.has_valid_domains());
 
     let mut model = b.build_model().with_data_store(store);
@@ -52,7 +56,7 @@ fn color_and_data_profiles_forget_orthogonally() {
     assert!(!color_only.profiles.contains(ProfileFlag::Data));
     assert!(color_only.profiles.contains(ProfileFlag::Color));
     assert!(color_only.data_store.init_vars.is_empty());
-    assert!(color_only.data_store.has_colored_tokens());
+    assert!(color_only.initial.0[p0.index()].has_colored_tokens());
     assert!(color_only.net.transitions[t0.index()].kind.data.is_none());
     assert!(
         color_only
@@ -68,7 +72,7 @@ fn color_and_data_profiles_forget_orthogonally() {
     assert!(!data_only.profiles.contains(ProfileFlag::Color));
     assert!(data_only.profiles.contains(ProfileFlag::Data));
     assert!(data_only.data_store.has_data());
-    assert!(!data_only.data_store.has_colored_tokens());
+    assert!(!data_only.initial.0[p0.index()].has_colored_tokens());
     assert!(data_only.net.place(p0).unwrap().kind.color_sort.is_none());
 
     // Forget to LPN drops both.

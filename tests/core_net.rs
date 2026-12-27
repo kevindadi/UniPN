@@ -37,7 +37,11 @@ fn generic_net_firing_broadcast_and_incidence() {
     b.add_input(wake, dead, 4);
 
     let model = b.build_model();
-    let graph = explore(&model.net, model.initial.clone(), &AnalysisConfig::default());
+    let graph = explore(
+        &model.net,
+        model.initial_count_marking().unwrap(),
+        &AnalysisConfig::default(),
+    );
     assert_eq!(graph.state_count(), 2);
     assert_eq!(graph.states[1].tokens(wait), 0);
     assert_eq!(graph.states[1].tokens(wake), 3);

@@ -24,6 +24,7 @@ pub mod gtspn;
 pub mod hlpn;
 pub mod interval;
 pub mod lpn;
+pub mod param;
 pub mod profile;
 pub mod semantics;
 pub mod validate;
@@ -37,18 +38,22 @@ pub use codec::{
 };
 pub use expr::{
     BoolExpr, CmpOp, ConcreteVal, DataVal, Expr, GuardResult, Op, Val, VarUpdate, eval_expr,
-    eval_guard,
+    eval_expr_with_params, eval_guard, eval_guard_with_params,
 };
 #[cfg(feature = "json")]
 pub use formats::JsonCodec;
 pub use formats::{LolaCodec, OrisCodec, PnmlCodec, RomeoCodec, TapaalCodec, TinaCodec};
 pub use gtspn::{ArcTiming, ClockPolicy, Distribution, DistributionError, TimingSpec};
-pub use hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
-pub use interval::{Interval, IntervalError, UpperBound};
+pub use hlpn::{
+    ArcDataSpec, ColorSort, DataStoreSpec, InputArcTerm, TokenOutputTerm, TokenPattern,
+    TransitionDataSpec,
+};
+pub use interval::{Interval, IntervalError, ParamInterval, SymEndpoint, UpperBound};
 pub use lpn::{
     CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalBuilder,
     UniversalModel, UniversalNet, UniversalPlace, UniversalTransition,
 };
+pub use param::{InstantiationError, ParamDecl, ParamSpec, TokenInit, value_matches_sort};
 pub use profile::{
     ApproximationKind, DegradationEntry, DegradationReport, ProfileFlag, UnipnProfile,
 };

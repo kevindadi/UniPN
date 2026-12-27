@@ -29,7 +29,7 @@ fn closed_and_open_intervals_distinguish_reachability() {
     let closed_m = build(Interval::closed(1, 2));
     let closed_g = state_class_graph(
         &closed_m.net,
-        closed_m.initial,
+        closed_m.initial_count_marking().unwrap(),
         TpnSemantics::default(),
         &AnalysisConfig::default(),
     )
@@ -39,7 +39,7 @@ fn closed_and_open_intervals_distinguish_reachability() {
     let open_m = build(Interval::left_open(1, 2));
     let open_g = state_class_graph(
         &open_m.net,
-        open_m.initial,
+        open_m.initial_count_marking().unwrap(),
         TpnSemantics::default(),
         &AnalysisConfig::default(),
     )
@@ -88,7 +88,7 @@ fn timed_deadlock_and_multi_server_semantics_run_on_universal_net() {
     };
     let graph = state_class_graph(
         &model.net,
-        model.initial,
+        model.initial_count_marking().unwrap(),
         multi,
         &AnalysisConfig::default(),
     )
@@ -105,7 +105,7 @@ fn timed_deadlock_and_multi_server_semantics_run_on_universal_net() {
     let um = ub.build_model();
     let truncated = state_class_graph(
         &um.net,
-        um.initial,
+        um.initial_count_marking().unwrap(),
         TpnSemantics::default(),
         &AnalysisConfig {
             max_states: 8,
