@@ -14,10 +14,10 @@ Maintaining separate P/T, CVN, HLN, PTPN, TPN, and labeled net types duplicates 
 
 ```mermaid
 flowchart TD
-    L0["Layer 0: net (Structural Core)<br/>Net, Place, Transition, Arc (6 ArcDir), Marking, IncidenceMatrix, NetBuilder"]
-    L1["Layer 1: universal (Intermediate Model & Profile Lattice)<br/>UniversalModel, UnipnProfile, Interval, DataVal, TimingSpec, Distribution, ColorSort"]
-    L2["Layer 2: Projections, Codecs & Backends<br/>forget_* / to_timed_skeleton + DegradationReport<br/>ExternalCodec (PNML, Tina, LoLA, Romeo, TAPAAL, ORIS) + PnBackend + IdMap"]
-    L3["Layer 3: analysis (Net-Agnostic Engines)<br/>explore, por, invariants, temporal (CTL/LTL), refinement, obligations, tpn (DBM SCG)"]
+    L0["Layer 0: net (Generic Structural Core)<br/>Net, Place, Transition, Arc (6 ArcDir), Marking&lt;T&gt;, TokenBag&lt;V&gt;, PlaceTokens, State&lt;E,T&gt;, IncidenceMatrix"]
+    L1["Layer 1: universal (Higher-Order & Symbolic IR)<br/>UniversalModel, UnipnProfile (10 flags), TokenInit, Expr (Lit/Ref/Param), ParamInterval, InputArcTerm/TokenOutputTerm, ParamSpec"]
+    L2["Layer 2: Projections, Codecs & Backends<br/>instantiate / forget_parametric / forget_* / to_timed_skeleton + DegradationReport<br/>ExternalCodec (PNML, Tina, LoLA, Romeo, TAPAAL, ORIS, JsonCodec v2) + PnBackend + IdMap"]
+    L3["Layer 3: analysis & Execution Engines<br/>TransitionSystem / explore_ts, HigherOrderNetView, por, invariants, temporal (CTL/LTL), refinement, obligations, tpn (DBM SCG)"]
 
     L0 --> L1
     L1 --> L2
@@ -29,8 +29,8 @@ flowchart TD
 
 Fixed graph skeleton and algebraic substrate:
 - `Place<PK>`, `Transition<TK>`, `Arc<AK>` with contiguous `PlaceId` / `TransitionId`.
-- Six `ArcDir` variants: `Input`, `Output`, `Read`, `Inhibitor`, `Reset`, and `Broadcast { to }`.
-- Separate `Marking(Vec<usize>)` and `State<E>`, derived `Incidence` / `IncidenceMatrix`, structural firing primitives (`firing.rs`), and role/label traits (`roles.rs`, `labels.rs`).
+- **Six `ArcDir` variants**: `Input`, `Output`, `Read`, `Inhibitor`, `Reset`, and `Broadcast { to }`.
+- **Generic token algebra**: `PlaceTokens`, canonical `TokenBag<V: Ord>` (serialized as sorted `(V, usize)` pairs), `Marking<T = usize>`, `State<E = (), T = usize>`, derived `Incidence` / `IncidenceMatrix`, structural firing primitives (`firing.rs`), and role/label traits (`roles.rs`, `labels.rs`).
 
 ### Layer 1 — `src/universal/` (Profile Product Lattice)
 
@@ -58,7 +58,8 @@ flowchart LR
 
 - **Discrete LPN subset**: `Pt`, `ExtendedArcs`, `Labeled`, `Priority` (`CapacityPolicy::{Reject, Clamp}`, `PriorityView`).
 - **Timed & Stochastic subset (GTSPN)**: `Interval` / `UpperBound`, `ClockPolicy::{EnablingMemory, AgeMemory, Resampling}`, `TimingSpec`, `ArcTiming`, and `Distribution` (every valid distribution induces a canonical `support_enclosure() -> (Interval, ApproximationKind)`).
-- **Color & Data subset (CPN / HLPN)**: `ColorSort`, `DataVal`, `Expr`, `BoolExpr`, `VarUpdate`, `ArcDataSpec`, `TransitionDataSpec`, and `DataStoreSpec`.
+- **Color, Data & Parametric subset (CPN / HLPN / Parametric)**: `ColorSort`, `DataVal` (incl. `Unit`), `TokenInit::{Count, Bag, Symbolic}`, `Expr` (incl. `Param`), `BoolExpr`, `VarUpdate`, `InputArcTerm` / `TokenOutputTerm`, `ParamSpec`, `ParamInterval`, `ArcDataSpec`, `TransitionDataSpec`, and `DataStoreSpec`.
+- **Zero split state**: ordinary token counts, typed/numeric token bags, and symbolic initial counts all live inside `UniversalModel::initial: Marking<TokenInit>`.
 
 ### Layer 2 — Forgetful Functors, Soundness Matrix, Codecs, and Backends
 
@@ -71,17 +72,18 @@ Cross-profile conversions never drop semantics silently. Every projection append
 | `forget_stochastic` (keep `support`) | `OverApprox` | Sound | `Unknown` |
 | `forget_timing` / `forget_priorities` | `OverApprox` | Sound | `Unknown` |
 | `forget_data` / `forget_color` | `OverApprox` | Sound | `Unknown` |
-| Invalid distribution / unsupported arc | `Incomplete` | `Unknown` | `Unknown` |
+| `forget_parametric` / invalid distribution / unsupported arc | `Incomplete` | `Unknown` | `Unknown` |
 
 External tool interoperability lives behind two traits and versioned envelopes:
-- **`ExternalCodec`**: zero-dependency bidirectional codecs (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`) plus optional lossless **`JsonCodec`** (`unipn-model/1`, feature `json`) returning `(model_or_text, IdMap, DegradationReport)`.
-- **Validation & report envelopes**: `UniversalModel::validate()` / `validate_all()` enforce ID alignment, marking length, arc endpoints/weights, timing specs, color sorts, and data domains before export or after import. `UnipnReportEnvelope<T>` (`unipn-report/1`) wraps serializable analysis payloads while keeping domain-specific formats (such as SARIF 2.1.0) in downstream callers.
-- **`PnBackend`**: uniform verification contract (`BuiltinLpnBackend` included) returning `BackendVerdict`, `BackendTraceStep` witness steps, and `DegradationReport`. Callers resolve witness IDs through `IdMap` back to their own source spans.
+- **`ExternalCodec`**: zero-dependency bidirectional codecs (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`) plus optional lossless **`JsonCodec`** (`unipn-model/2`, feature `json`) returning `(model_or_text, IdMap, DegradationReport)`.
+- **Validation & report envelopes**: `UniversalModel::validate()` / `validate_all()` enforce ID alignment, marking length, arc endpoints/weights, timing specs, parametric intervals, color sorts, data domains, and parameter specs. `UnipnReportEnvelope<T>` (`unipn-report/1`) wraps serializable analysis payloads while keeping domain-specific formats (such as SARIF 2.1.0) in downstream callers.
+- **`PnBackend`**: uniform verification contract (`BuiltinLpnBackend` and `BuiltinHigherOrderBackend` included) returning `BackendVerdict`, `BackendTraceStep` witness steps, and `DegradationReport`. Callers resolve witness IDs through `IdMap` back to their own source spans.
 
-### Layer 3 — `src/analysis/` (Net-Agnostic Engines)
+### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs` (Net-Agnostic Engines)
 
-- **`explore` / `por`**: BFS/DFS reachability and Ample-set partial-order reduction (`C0`–`C3`).
-- **`invariants`**: exact `i128` Farkas elimination for minimal-support P-/T-semiflows and conservative invariant status checks.
+- **`TransitionSystem` / `explore_ts` / `explore` / `por`**: action-generic BFS/DFS reachability (supporting plain `TransitionId` and binding-carrying `FiredMode`) and Ample-set partial-order reduction (`C0`–`C3`).
+- **`HigherOrderNetView` / `BuiltinHigherOrderBackend`**: executes P/T, DPN, and bounded numeric/colored-token CPN models natively with backtracking binding enumeration, `Broadcast` bag transfer, domain overflow policies, and exact `DegradationReport` tracking.
+- **`invariants`**: exact `i128` Farkas elimination for minimal-support P-/T-semiflows and generic `Marking<T>` status checks.
 - **`temporal`**: CTL fixpoint checking, GBA-based fair-LTL checking, non-vacuity checks, and counterexample explanations.
 - **`refinement`**: stuttering simulation checking with deadlock and lock-divergence guards.
 - **`obligations`**: abstract `ObligationStateView` contract decoupling temporal bug checks (`BugKind`) from any specific state representation.

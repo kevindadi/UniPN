@@ -342,6 +342,80 @@ proptest! {
         // Guard against trivial unused helper warning.
         let _ = BoolExpr::True;
     }
+
+    #[test]
+    fn higher_order_matches_discrete_lpn_explore(model in arb_discrete_lpn_model()) {
+        let cfg = AnalysisConfig {
+            max_states: 256,
+            ..AnalysisConfig::default()
+        };
+        let disc = model.explore_lpn(&cfg);
+        let ho = model
+            .explore_higher_order(&cfg, unipn::HigherOrderConfig::default())
+            .expect("discrete model runs in HigherOrderNetView");
+        if disc.truncated || ho.truncated {
+            return Ok(());
+        }
+        let disc_set: BTreeSet<unipn::Marking> = disc.states.iter().cloned().collect();
+        let ho_set: BTreeSet<unipn::Marking> = ho.states.iter().map(|s| s.count_marking()).collect();
+        prop_assert_eq!(ho_set, disc_set);
+
+        let disc_dead = !unipn::find_deadlocks(&disc, |m| model.net.is_deadlock(m)).is_empty();
+        let ho_dead = !unipn::find_deadlocks(&ho, |s| model.net.is_deadlock(&s.marking)).is_empty();
+        prop_assert_eq!(ho_dead, disc_dead);
+    }
+
+    #[test]
+    fn parametric_instantiation_produces_valid_concrete_model(
+        n in 1i64..=4,
+        k in 1i64..=2,
+        lo in 0i64..=2,
+        span in 0i64..=3,
+    ) {
+        let mut b = unipn::UniversalBuilder::new();
+        let p0 = b.add_symbolic_place("p0", unipn::UniversalPlace::labeled("P0"), unipn::Expr::param("N"));
+        let p1 = b.add_marked_place("p1", unipn::UniversalPlace::labeled("P1"), 0);
+        let t = b.add_timed_transition(
+            "t0",
+            "step",
+            unipn::TimingSpec::interval(unipn::Interval::unbounded(0)).with_param_interval(
+                unipn::ParamInterval {
+                    lower: unipn::SymEndpoint::Expr(unipn::Expr::param("lo")),
+                    lower_open: false,
+                    upper: Some((unipn::SymEndpoint::Expr(unipn::Expr::param("hi")), false)),
+                },
+            ),
+        );
+        b.add_arc(
+            p0,
+            t,
+            unipn::ArcDir::Input,
+            1,
+            unipn::UniversalArc::default().with_data(unipn::ArcDataSpec {
+                input_patterns: vec![unipn::InputArcTerm::wildcard(unipn::Expr::param("k"))],
+                ..Default::default()
+            }),
+        );
+        b.add_output(t, p1, 1);
+
+        let mut pspec = unipn::ParamSpec::new();
+        pspec.declare("N", unipn::ColorSort::Int { domain: Some((1, 10)) }, None);
+        pspec.declare("k", unipn::ColorSort::Int { domain: Some((1, 4)) }, None);
+        pspec.declare("lo", unipn::ColorSort::Int { domain: Some((0, 5)) }, None);
+        pspec.declare("hi", unipn::ColorSort::Int { domain: Some((0, 10)) }, None);
+        let model = b.build_model().with_param_spec(pspec);
+
+        let concrete = model
+            .instantiate(&BTreeMap::from([
+                ("N".to_string(), unipn::DataVal::int(n)),
+                ("k".to_string(), unipn::DataVal::int(k)),
+                ("lo".to_string(), unipn::DataVal::int(lo)),
+                ("hi".to_string(), unipn::DataVal::int(lo + span)),
+            ]))
+            .expect("valid valuation must instantiate");
+        prop_assert!(concrete.validate().is_ok());
+        prop_assert!(!concrete.profiles.contains(unipn::ProfileFlag::Parametric));
+    }
 }
 
 #[cfg(feature = "timed")]

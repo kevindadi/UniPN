@@ -38,6 +38,8 @@ let model = b.build_model().with_data_store(store);
 
 Always inspect the returned `DegradationReport` before treating a solver answer as exact:
 
+- `model.instantiate(&valuation)` — substitutes `ParamSpec` parameters across markings, capacities, arc weights, guards, updates, and `ParamInterval`s, clearing `ProfileFlag::Parametric` after validation.
+- `model.forget_parametric()` — drops uninstantiated symbolic parameters and records `Incomplete`.
 - `model.forget_stochastic()` — drops distributions while keeping support intervals.
 - `model.forget_timing()` — drops transition intervals and arc age intervals.
 - `model.forget_priorities()` — zeroes static and `Immediate` priorities.
@@ -47,7 +49,9 @@ Always inspect the returned `DegradationReport` before treating a solver answer 
 
 ## 3. Running Analysis Engines
 
-- **Discrete exploration**: `model.explore_lpn(&AnalysisConfig::default())` or `explore(&model.net.with_priority(), model.initial.clone(), &config)`.
+- **Discrete exploration**: `model.explore_lpn(&AnalysisConfig::default())` or `explore(&model.net.with_priority(), model.initial_count_marking().unwrap(), &config)`.
+- **Higher-order execution (DPN & numeric-token CPN)**: `model.explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())` or `BuiltinHigherOrderBackend::default().verify(&model, &query)`.
+- **Action-generic systems**: implement `TransitionSystem` (and `ActionTransition` for transition-linked actions) and call `explore_ts(&sys, initial, &config)`; `check_ctl`, `check_ltl`, `check_net_refinement`, and `unfired_transitions` accept the resulting `ReachabilityGraph<S, A>` directly.
 - **Structural invariants**: `analysis::invariants::p_semiflows(&model.net, FarkasLimits::default())` and `p_invariant_status(&model.net, &flow, &model.initial)`.
 - **CTL / fair-LTL**: `check_ctl(&graph, &formula, eval_atom, fmt_atom)` and `check_ltl(&graph, &formula, &fairness, eval_atom, fmt_atom)`.
 - **Stuttering refinement**: `check_stuttering_refinement(...)` or `check_net_refinement(...)`.
@@ -93,7 +97,7 @@ doc/
 ## 6. Feature Flags, Testing, Fuzzing, and Verification
 
 - `default = ["timed"]`: enables `analysis::tpn` DBM state-class reachability.
-- `json`: enables `universal::formats::JsonCodec` (`unipn-model/1`) backed by optional `serde_json`.
+- `json`: enables `universal::formats::JsonCodec` (`unipn-model/2`) backed by optional `serde_json`.
 - `--no-default-features`: compiles discrete-only core, codecs, and analyses with `serde` as the sole runtime dependency.
 - `UniversalModel::validate()` / `validate_all()`: validates ID alignment, marking length, arc endpoints/weights, timing specs, color sorts, and data domains.
 - Property & differential testing (`proptest` dev-dependency only):
