@@ -223,14 +223,15 @@ proptest! {
             }
         }
 
-        let graph = explore(&model.net, model.initial.clone(), &AnalysisConfig {
+        let init = model.initial_count_marking().unwrap();
+        let graph = explore(&model.net, init.clone(), &AnalysisConfig {
             max_states: 512,
             ..AnalysisConfig::default()
         });
         if !graph.truncated {
             for flow in &p_flows {
-                if p_invariant_status(&model.net, flow, &model.initial) == InvariantStatus::Holds {
-                    let expected = flow.weighted_sum(&model.initial);
+                if p_invariant_status(&model.net, flow, &init) == InvariantStatus::Holds {
+                    let expected = flow.weighted_sum(&init);
                     for state in &graph.states {
                         prop_assert_eq!(flow.weighted_sum(state), expected);
                     }
@@ -402,7 +403,8 @@ mod timed_props {
                 max_states: 256,
                 ..AnalysisConfig::default()
             };
-            let discrete = explore(&model.net, model.initial.clone(), &cfg);
+            let init = model.initial_count_marking().unwrap();
+            let discrete = explore(&model.net, init.clone(), &cfg);
             if discrete.truncated {
                 return Ok(());
             }
@@ -414,7 +416,7 @@ mod timed_props {
                     newly_enabled,
                     servers: Servers::Single,
                 };
-                let Ok(scg) = state_class_graph(&model.net, model.initial.clone(), sem, &cfg) else {
+                let Ok(scg) = state_class_graph(&model.net, init.clone(), sem, &cfg) else {
                     continue;
                 };
                 if scg.truncated {

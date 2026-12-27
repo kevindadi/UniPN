@@ -62,7 +62,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{ArcDir, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, TransitionId};
+use crate::net::{
+    ArcDir, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, PlaceTokens, TransitionId,
+};
 
 /// A minimal-support semiflow: strictly positive coefficients on its support,
 /// sorted by id, with greatest common divisor 1.
@@ -112,11 +114,12 @@ impl<I: Copy + Ord> Semiflow<I> {
 }
 
 impl PSemiflow {
-    /// `yᵀ·M`, or `None` if it does not fit in a `u128`.
-    pub fn weighted_sum(&self, marking: &Marking) -> Option<u128> {
+    /// `yᵀ·M`, or `None` if any support place is symbolic or the sum overflows `u128`.
+    pub fn weighted_sum<T: PlaceTokens>(&self, marking: &Marking<T>) -> Option<u128> {
         self.entries.iter().try_fold(0u128, |sum, &(place, y)| {
+            let count = marking.get(place).map_or(Some(0usize), PlaceTokens::token_count)?;
             u128::from(y)
-                .checked_mul(marking.tokens(place) as u128)
+                .checked_mul(count as u128)
                 .and_then(|term| sum.checked_add(term))
         })
     }
@@ -258,10 +261,10 @@ pub enum InvariantStatus {
 /// Decide whether `semiflow` is an invariant of `net` from `initial`; see the
 /// module docs for the rules. Reset arcs are checked first, since they break
 /// the invariant whatever the capacities.
-pub fn p_invariant_status<PK: PlaceCapacity, TK, AK>(
+pub fn p_invariant_status<PK: PlaceCapacity, TK, AK, T: PlaceTokens>(
     net: &Net<PK, TK, AK>,
     semiflow: &PSemiflow,
-    initial: &Marking,
+    initial: &Marking<T>,
 ) -> InvariantStatus {
     let mut reset: Vec<PlaceId> = semiflow
         .support()

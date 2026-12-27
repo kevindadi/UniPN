@@ -48,7 +48,9 @@ pub(crate) fn collect_export_degradations(
     caps: FormatCaps,
 ) -> (UniversalModel, DegradationReport) {
     let mut report = model.degradations.clone();
-    let mut working = model.clone();
+    let (working, param_step) = model.forget_parametric();
+    report.extend(param_step);
+    let mut working = working;
 
     if !caps.stochastic {
         let (next, step) = working.forget_stochastic();

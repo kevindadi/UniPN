@@ -324,10 +324,13 @@ impl UniversalModel {
     /// [`UniversalModel::forget_to_lpn`] first if an explicit
     /// [`DegradationReport`](super::profile::DegradationReport) is required.
     pub fn explore_lpn(&self, config: &AnalysisConfig) -> ReachabilityGraph<Marking> {
+        let initial = self
+            .initial_count_marking()
+            .unwrap_or_else(|| Marking::new(vec![0; self.net.num_places()]));
         if self.profiles.has_priority() {
-            explore(&self.net.with_priority(), self.initial.clone(), config)
+            explore(&self.net.with_priority(), initial, config)
         } else {
-            explore(&self.net, self.initial.clone(), config)
+            explore(&self.net, initial, config)
         }
     }
 }

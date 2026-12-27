@@ -32,9 +32,28 @@ impl PlaceTokens for usize {
 ///
 /// Zero-count entries are never retained, so structural equality (`Eq`) and
 /// hashing (`Hash`) are canonical across insertion/removal histories.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Serializes as a canonical sorted array of `(value, count)` pairs so non-string
+/// keys (such as `DataVal`) round-trip cleanly through JSON and other formats.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TokenBag<V: Ord> {
     counts: BTreeMap<V, usize>,
+}
+
+impl<V: Ord + Serialize> Serialize for TokenBag<V> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.counts.iter())
+    }
+}
+
+impl<'de, V: Ord + Deserialize<'de>> Deserialize<'de> for TokenBag<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries: Vec<(V, usize)> = Vec::deserialize(deserializer)?;
+        let mut bag = Self::new();
+        for (value, count) in entries {
+            bag.insert(value, count);
+        }
+        Ok(bag)
+    }
 }
 
 impl<V: Ord> Default for TokenBag<V> {

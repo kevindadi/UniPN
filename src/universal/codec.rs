@@ -17,7 +17,7 @@ use super::lpn::UniversalModel;
 use super::profile::{DegradationReport, UnipnProfile};
 
 /// Schema identifier carried by [`UnipnJsonEnvelope`].
-pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/1";
+pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/2";
 
 /// Schema identifier carried by [`UnipnReportEnvelope`].
 pub const UNIPN_REPORT_SCHEMA: &str = "unipn-report/1";

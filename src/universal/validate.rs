@@ -48,8 +48,14 @@ pub enum ValidationError {
     InvalidArcTiming { arc_index: usize },
     /// A data store variable domain has inverted bounds (`lo > hi`).
     InvalidDataDomain { var: String, lo: i64, hi: i64 },
-    /// `data_store.initial_tokens` references a place index outside `0..num_places`.
-    UnknownInitialTokenPlace { place: PlaceId, num_places: usize },
+    /// A declared parameter has an invalid color sort.
+    InvalidParamSort { param: String },
+    /// `param_spec.symbolic_capacities` references a place index outside `0..num_places`.
+    UnknownSymbolicCapacityPlace { place: PlaceId, num_places: usize },
+    /// A transition carries an invalid concrete parametric interval.
+    InvalidParamInterval { transition: TransitionId },
+    /// An arc term carries a non-positive concrete multiplicity.
+    InvalidArcMultiplicity { arc_index: usize },
 }
 
 impl fmt::Display for ValidationError {
@@ -117,11 +123,24 @@ impl fmt::Display for ValidationError {
             Self::InvalidDataDomain { var, lo, hi } => {
                 write!(f, "variable '{var}' has inverted domain [{lo}, {hi}]")
             }
-            Self::UnknownInitialTokenPlace { place, num_places } => write!(
+            Self::InvalidParamSort { param } => {
+                write!(f, "parameter '{param}' has invalid color sort")
+            }
+            Self::UnknownSymbolicCapacityPlace { place, num_places } => write!(
                 f,
-                "data_store.initial_tokens references unknown place {} (num_places={num_places})",
+                "param_spec.symbolic_capacities references unknown place {} (num_places={num_places})",
                 place.index()
             ),
+            Self::InvalidParamInterval { transition } => {
+                write!(
+                    f,
+                    "transition {} has invalid parametric interval",
+                    transition.index()
+                )
+            }
+            Self::InvalidArcMultiplicity { arc_index } => {
+                write!(f, "arc {arc_index} has non-positive concrete multiplicity")
+            }
         }
     }
 }
@@ -159,13 +178,21 @@ impl UniversalModel {
                     actual: transition.id,
                 });
             }
-            if let Some(timing) = &transition.kind.timing
-                && let Err(err) = timing.validate()
-            {
-                errors.push(ValidationError::InvalidTransitionTiming {
-                    transition: transition.id,
-                    detail: err.to_string(),
-                });
+            if let Some(timing) = &transition.kind.timing {
+                if let Err(err) = timing.validate() {
+                    errors.push(ValidationError::InvalidTransitionTiming {
+                        transition: transition.id,
+                        detail: err.to_string(),
+                    });
+                }
+                if let Some(pi) = &timing.param_interval
+                    && !pi.has_params()
+                    && pi.as_concrete().is_err()
+                {
+                    errors.push(ValidationError::InvalidParamInterval {
+                        transition: transition.id,
+                    });
+                }
             }
         }
 
@@ -214,6 +241,27 @@ impl UniversalModel {
             {
                 errors.push(ValidationError::InvalidArcTiming { arc_index });
             }
+            if let Some(data) = &arc.kind.data {
+                let bad_in = data.input_patterns.iter().any(|t| {
+                    matches!(
+                        t.multiplicity,
+                        super::expr::Expr::Lit(super::expr::Val::Concrete(
+                            super::expr::ConcreteVal::Int(n)
+                        )) if n <= 0
+                    )
+                });
+                let bad_out = data.output_terms.iter().any(|t| {
+                    matches!(
+                        t.multiplicity,
+                        super::expr::Expr::Lit(super::expr::Val::Concrete(
+                            super::expr::ConcreteVal::Int(n)
+                        )) if n <= 0
+                    )
+                });
+                if bad_in || bad_out {
+                    errors.push(ValidationError::InvalidArcMultiplicity { arc_index });
+                }
+            }
         }
 
         for (var, &(lo, hi)) in &self.data_store.domains {
@@ -226,9 +274,17 @@ impl UniversalModel {
             }
         }
 
-        for &place in self.data_store.initial_tokens.keys() {
+        for (param, decl) in &self.param_spec.params {
+            if !decl.sort.is_valid() {
+                errors.push(ValidationError::InvalidParamSort {
+                    param: param.clone(),
+                });
+            }
+        }
+
+        for &place in self.param_spec.symbolic_capacities.keys() {
             if place.index() >= num_places {
-                errors.push(ValidationError::UnknownInitialTokenPlace { place, num_places });
+                errors.push(ValidationError::UnknownSymbolicCapacityPlace { place, num_places });
             }
         }
 

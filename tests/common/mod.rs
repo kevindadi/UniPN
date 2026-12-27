@@ -1,13 +1,12 @@
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
-
 use proptest::prelude::*;
 use unipn::{
     ArcDataSpec, ArcDir, ArcTiming, BoolExpr, CapacityPolicy, ClockPolicy, CmpOp, ColorSort,
     ConcreteVal, ControlSub, DataStoreSpec, DataVal, Distribution, Expr, Interval, Op,
-    PlaceRoleTag, TimingSpec, TransitionDataSpec, UniversalArc, UniversalBuilder, UniversalModel,
-    UniversalPlace, UniversalTransition, UpperBound, Val, VarUpdate,
+    PlaceRoleTag, TimingSpec, TokenBag, TokenInit, TransitionDataSpec, UniversalArc,
+    UniversalBuilder, UniversalModel, UniversalPlace, UniversalTransition, UpperBound, Val,
+    VarUpdate,
 };
 
 pub fn arb_interval() -> impl Strategy<Value = Interval> {
@@ -401,16 +400,20 @@ pub fn arb_full_universal_model() -> impl Strategy<Value = UniversalModel> {
                 let mut store = DataStoreSpec::new();
                 store.init_vars = init_vars;
                 store.domains.insert("x".into(), (-4, 4));
-                let mut tok_map: BTreeMap<unipn::PlaceId, Vec<DataVal>> = BTreeMap::new();
                 for (idx, toks) in init_toks.into_iter().enumerate() {
                     if !toks.is_empty() {
-                        tok_map.insert(unipn::PlaceId(idx), toks);
+                        model.initial.0[idx] = TokenInit::Bag(TokenBag::from_tokens(toks));
                     }
                 }
-                store.initial_tokens = tok_map;
                 let model = model.with_data_store(store);
-                let inferred = UniversalModel::infer_profile_with_store(&model.net, &model.data_store);
-                UniversalModel::with_profiles(model.net, model.initial, inferred).with_data_store(model.data_store)
+                let inferred = UniversalModel::infer_profile_with_store(
+                    &model.net,
+                    &model.initial,
+                    &model.data_store,
+                    &model.param_spec,
+                );
+                UniversalModel::with_profiles(model.net, model.initial, inferred)
+                    .with_data_store(model.data_store)
             },
         )
     })
