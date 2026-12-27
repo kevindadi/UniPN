@@ -486,6 +486,33 @@ impl UniversalModel {
         }
 
         record_unbounded_and_broadcast_losses("to_timed_skeleton", &timed, &mut report);
+
+        // Actually strip the features reported above so runtime SCG behavior
+        // matches `DegradationReport`.
+        for place in &mut timed.net.places {
+            place.kind.capacity = None;
+        }
+        for tr in &mut timed.net.transitions {
+            if let Some(ts) = &mut tr.kind.timing {
+                ts.urgent = false;
+            }
+        }
+        let (places, transitions, mut arcs) = timed.net.into_parts();
+        arcs.retain(|arc| !matches!(arc.direction, ArcDir::Broadcast { .. }));
+        for arc in &mut arcs {
+            arc.kind.timing = None;
+        }
+        timed.net = UniversalNet::from_parts(places, transitions, arcs);
+        timed.profiles.remove(ProfileFlag::ArcTime);
+        if !timed
+            .net
+            .arcs()
+            .iter()
+            .any(|arc| matches!(arc.direction, ArcDir::Read | ArcDir::Inhibitor | ArcDir::Reset))
+        {
+            timed.profiles.remove(ProfileFlag::ExtendedArcs);
+        }
+
         timed.degradations = report.clone();
         (timed, report)
     }

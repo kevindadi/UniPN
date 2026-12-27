@@ -98,3 +98,63 @@ fn data_val_and_color_sort_validation_helpers() {
     assert!(ColorSort::Enum(vec!["A".to_string()]).is_valid());
     assert!(!ColorSort::Enum(Vec::new()).is_valid());
 }
+
+#[test]
+fn float_eq_hash_canonicalization_and_kleene_cmp_duality() {
+    use std::collections::HashSet;
+    use unipn::{ConcreteVal, GuardResult, eval_expr, eval_guard};
+
+    // -0.0 and +0.0 must be equal and share the same Hash; NaN must be reflexive.
+    let neg_zero = ConcreteVal::Float(-0.0);
+    let pos_zero = ConcreteVal::Float(0.0);
+    let nan = ConcreteVal::Float(f64::NAN);
+    assert_eq!(neg_zero, pos_zero);
+    assert_eq!(nan, nan);
+    let mut set = HashSet::new();
+    set.insert(neg_zero);
+    assert!(set.contains(&pos_zero));
+    set.insert(nan.clone());
+    assert!(set.contains(&nan));
+    assert_eq!(DataVal::float(-0.0), DataVal::float(0.0));
+
+    // Division/modulo producing non-finite float values must yield Val::Unknown.
+    let empty = BTreeMap::new();
+    let div_zero = Expr::BinOp {
+        op: Op::Div,
+        lhs: Box::new(Expr::Lit(Val::float(1.0))),
+        rhs: Box::new(Expr::Lit(Val::float(0.0))),
+    };
+    let mod_zero = Expr::BinOp {
+        op: Op::Mod,
+        lhs: Box::new(Expr::Lit(Val::float(1.0))),
+        rhs: Box::new(Expr::Lit(Val::float(0.0))),
+    };
+    assert_eq!(eval_expr(&div_zero, &empty), Val::Unknown);
+    assert_eq!(eval_expr(&mod_zero, &empty), Val::Unknown);
+
+    // Mismatched concrete types and unordered comparisons must return Unknown
+    // so Ne and Not(Eq) stay dual.
+    let ne_mismatch = BoolExpr::Cmp {
+        op: CmpOp::Ne,
+        lhs: Box::new(Expr::Lit(Val::int(1))),
+        rhs: Box::new(Expr::Lit(Val::bool(true))),
+    };
+    let not_eq_mismatch = BoolExpr::Not(Box::new(BoolExpr::Cmp {
+        op: CmpOp::Eq,
+        lhs: Box::new(Expr::Lit(Val::int(1))),
+        rhs: Box::new(Expr::Lit(Val::bool(true))),
+    }));
+    assert_eq!(eval_guard(&ne_mismatch, &empty), GuardResult::Unknown);
+    assert_eq!(eval_guard(&not_eq_mismatch, &empty), GuardResult::Unknown);
+
+    let bool_lt = BoolExpr::Cmp {
+        op: CmpOp::Lt,
+        lhs: Box::new(Expr::Lit(Val::bool(false))),
+        rhs: Box::new(Expr::Lit(Val::bool(true))),
+    };
+    assert_eq!(eval_guard(&bool_lt, &empty), GuardResult::Unknown);
+    assert_eq!(
+        eval_guard(&BoolExpr::Not(Box::new(bool_lt)), &empty),
+        GuardResult::Unknown
+    );
+}

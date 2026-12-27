@@ -131,7 +131,8 @@ impl<K> FiringDomain<K> {
             if u_col == fired_col {
                 continue;
             }
-            d_f.set(fired_col, u_col, Bound::le(0));
+            let tighter = d_f.get(fired_col, u_col).min(Bound::le(0));
+            d_f.set(fired_col, u_col, tighter);
         }
         d_f.normalize().ok()?;
         if d_f.has_negative_diagonal() {
