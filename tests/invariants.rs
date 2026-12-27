@@ -7,10 +7,10 @@ use unipn::analysis::invariants::{
     p_semiflows_within, t_semiflows,
 };
 use unipn::analysis::{AnalysisConfig, NetLike, explore};
-use unipn::cvn::{CvnBuilder, CvnTransition, PlaceKind, ResourceType, TransitionKind};
-use unipn::net::{ArcDir, ControlSub, Labeled, Net, PlaceCapacity, PlaceClass, PlaceId};
-use unipn::pt::{PtNet, PtPlaceKind, PtTransitionKind, TransitionType};
-use unipn::{BoolExpr, LabeledBuilder, LabeledNet, Marking, Tag};
+use unipn::net::{ControlSub, Net, PlaceCapacity, PlaceId};
+use unipn::{
+    CapacityPolicy, Marking, PlaceRoleTag, UniversalBuilder, UniversalNet, UniversalPlace,
+};
 
 fn limits() -> FarkasLimits {
     FarkasLimits::default()
@@ -105,31 +105,32 @@ fn varies(net: &impl NetLike<State = Marking>, initial: Marking, y: &PSemiflow) 
 /// quoted for this model ("a philosopher thinks or eats", "a fork is free or
 /// held by one of its two neighbours"). Likewise C·x = 0
 /// iff x(take_i) = x(release_i) for each i: n T-semiflows.
-fn philosophers(n: usize) -> (LabeledNet<&'static str, &'static str>, Marking) {
-    let mut b = LabeledBuilder::new();
+fn philosophers(n: usize) -> (UniversalNet, Marking) {
+    let mut b = UniversalBuilder::new();
     let think: Vec<_> = (0..n)
-        .map(|i| b.add_marked_place(format!("think{i}"), Tag("think"), 1))
+        .map(|i| b.add_labeled_place(format!("think{i}"), "think", 1))
         .collect();
     let eat: Vec<_> = (0..n)
-        .map(|i| b.add_place(format!("eat{i}"), Tag("eat")))
+        .map(|i| b.add_labeled_place(format!("eat{i}"), "eat", 0))
         .collect();
     let fork: Vec<_> = (0..n)
-        .map(|i| b.add_marked_place(format!("fork{i}"), Tag("fork"), 1))
+        .map(|i| b.add_labeled_place(format!("fork{i}"), "fork", 1))
         .collect();
     for i in 0..n {
         let next = (i + 1) % n;
-        let take = b.add_transition(format!("take{i}"), Tag("take"));
-        b.add_input_arc(think[i], take, 1);
-        b.add_input_arc(fork[i], take, 1);
-        b.add_input_arc(fork[next], take, 1);
-        b.add_output_arc(eat[i], take, 1);
-        let release = b.add_transition(format!("release{i}"), Tag("release"));
-        b.add_input_arc(eat[i], release, 1);
-        b.add_output_arc(think[i], release, 1);
-        b.add_output_arc(fork[i], release, 1);
-        b.add_output_arc(fork[next], release, 1);
+        let take = b.add_labeled_transition(format!("take{i}"), "take");
+        b.add_input(think[i], take, 1);
+        b.add_input(fork[i], take, 1);
+        b.add_input(fork[next], take, 1);
+        b.add_output(take, eat[i], 1);
+        let release = b.add_labeled_transition(format!("release{i}"), "release");
+        b.add_input(eat[i], release, 1);
+        b.add_output(release, think[i], 1);
+        b.add_output(release, fork[i], 1);
+        b.add_output(release, fork[next], 1);
     }
-    b.build()
+    let m = b.build_model();
+    (m.net, m.initial)
 }
 
 #[test]
@@ -282,8 +283,8 @@ fn brute_force(a: &[Vec<i128>], cols: usize) -> Vec<Vec<(usize, u64)>> {
     found
 }
 
-/// A small deterministic pseudo-random net, as a `LabeledNet<(), ()>`.
-fn random_net(seed: u64) -> LabeledNet<(), ()> {
+/// A small deterministic pseudo-random net as a [`UniversalNet`].
+fn random_net(seed: u64) -> UniversalNet {
     let mut state = seed
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
@@ -295,24 +296,24 @@ fn random_net(seed: u64) -> LabeledNet<(), ()> {
     };
     let places = 1 + next(5) as usize;
     let transitions = 1 + next(5) as usize;
-    let mut b = LabeledBuilder::new();
+    let mut b = UniversalBuilder::new();
     let ps: Vec<_> = (0..places)
-        .map(|i| b.add_place(format!("p{i}"), Tag(())))
+        .map(|i| b.add_labeled_place(format!("p{i}"), "", 0))
         .collect();
     for j in 0..transitions {
-        let t = b.add_transition(format!("t{j}"), Tag(()));
+        let t = b.add_labeled_transition(format!("t{j}"), "");
         for &p in &ps {
             let weight = |w| [0, 0, 0, 1, 1, 2][w as usize];
             let (pre, post) = (weight(next(6)), weight(next(6)));
             if pre > 0 {
-                b.add_input_arc(p, t, pre);
+                b.add_input(p, t, pre);
             }
             if post > 0 {
-                b.add_output_arc(p, t, post);
+                b.add_output(t, p, post);
             }
         }
     }
-    b.build().0
+    b.build_model().net
 }
 
 #[test]
@@ -375,52 +376,48 @@ fn farkas_finds_exactly_the_minimal_supports_on_random_nets() {
 
 #[test]
 fn read_and_inhibitor_arcs_leave_p_semiflows_invariant() {
-    // a → b, gated by a read arc on `gate` and an inhibitor on `stop`.
-    let mut b = LabeledBuilder::new();
-    let a = b.add_marked_place("a", Tag(()), 2);
-    let bb = b.add_place("b", Tag(()));
-    let gate = b.add_marked_place("gate", Tag(()), 1);
-    let stop = b.add_place("stop", Tag(()));
-    let t = b.add_transition("t", Tag(()));
-    b.add_input_arc(a, t, 1);
-    b.add_output_arc(bb, t, 1);
-    b.add_arc(gate, t, ArcDir::Read, 1, ());
-    b.add_arc(stop, t, ArcDir::Inhibitor, 1, ());
-    let (net, initial) = b.build();
+    // a -> b, gated by a read arc on `gate` and an inhibitor on `stop`.
+    let mut b = UniversalBuilder::new();
+    let a = b.add_labeled_place("a", "", 2);
+    let bb = b.add_labeled_place("b", "", 0);
+    let gate = b.add_labeled_place("gate", "", 1);
+    let stop = b.add_labeled_place("stop", "", 0);
+    let t = b.add_labeled_transition("t", "");
+    b.add_input(a, t, 1);
+    b.add_output(t, bb, 1);
+    b.add_read(gate, t, 1);
+    b.add_inhibitor(stop, t, 1);
+    let m = b.build_model();
 
-    let statuses = assert_invariants_hold(&net, &net, initial, |m| m);
-    // a + b, and the untouched gate and stop on their own.
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial, |mk| mk);
     assert_eq!(statuses.len(), 3);
     assert!(statuses.iter().all(|(_, s)| *s == InvariantStatus::Holds));
 }
 
 #[test]
 fn a_reset_arc_in_the_support_breaks_the_invariant() {
-    // t: a → b; v: c → d, and v empties b.
-    let mut b = LabeledBuilder::new();
-    let a = b.add_marked_place("a", Tag(()), 1);
-    let bb = b.add_place("b", Tag(()));
-    let c = b.add_marked_place("c", Tag(()), 1);
-    let d = b.add_place("d", Tag(()));
-    let t = b.add_transition("t", Tag(()));
-    b.add_input_arc(a, t, 1);
-    b.add_output_arc(bb, t, 1);
-    let v = b.add_transition("v", Tag(()));
-    b.add_input_arc(c, v, 1);
-    b.add_output_arc(d, v, 1);
-    b.add_arc(bb, v, ArcDir::Reset, 1, ());
-    let (net, initial) = b.build();
+    // t: a -> b; v: c -> d, and v empties b.
+    let mut b = UniversalBuilder::new();
+    let a = b.add_labeled_place("a", "", 1);
+    let bb = b.add_labeled_place("b", "", 0);
+    let c = b.add_labeled_place("c", "", 1);
+    let d = b.add_labeled_place("d", "", 0);
+    let t = b.add_labeled_transition("t", "");
+    b.add_input(a, t, 1);
+    b.add_output(t, bb, 1);
+    let v = b.add_labeled_transition("v", "");
+    b.add_input(c, v, 1);
+    b.add_output(v, d, 1);
+    b.add_reset(bb, v);
+    let m = b.build_model();
 
-    let statuses = assert_invariants_hold(&net, &net, initial.clone(), |m| m);
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
     let ab = &statuses
         .iter()
         .find(|(y, _)| y.coefficient(a) == 1)
         .unwrap();
     assert_eq!(ab.1, InvariantStatus::ResetInSupport(vec![bb]));
-    assert!(
-        varies(&net, initial, &ab.0),
-        "the reset really does break a + b"
-    );
+    assert!(varies(&m.net, m.initial, &ab.0), "the reset really does break a + b");
     let cd = &statuses
         .iter()
         .find(|(y, _)| y.coefficient(c) == 1)
@@ -428,130 +425,112 @@ fn a_reset_arc_in_the_support_breaks_the_invariant() {
     assert_eq!(cd.1, InvariantStatus::Holds);
 }
 
-fn pt_place(capacity: Option<usize>) -> PtPlaceKind {
-    PtPlaceKind {
-        capacity,
-        ..PtPlaceKind::control(ControlSub::BasicBlock)
-    }
-}
-
 #[test]
 fn clamping_breaks_an_invariant_the_bound_cannot_prove() {
-    // p holds 2; t moves one token from p into q, which holds at most 1. The
-    // second firing clamps q and loses a token.
-    let mut net = PtNet::new();
-    let p = net.add_place("p", pt_place(None));
-    let q = net.add_place("q", pt_place(Some(1)));
-    let t = net.add_transition("t", PtTransitionKind::new(TransitionType::Normal));
-    net.add_arc(p, t, ArcDir::Input, 1, ());
-    net.add_arc(q, t, ArcDir::Output, 1, ());
-    let initial = Marking::new(vec![2, 0]);
+    // p holds 2; t moves one token from p into q, which clamps at 1.
+    let mut b = UniversalBuilder::new();
+    let p = b.add_labeled_place("p", "", 2);
+    let q = b.add_bounded_place("q", "", 0, 1, CapacityPolicy::Clamp);
+    let t = b.add_labeled_transition("t", "");
+    b.add_input(p, t, 1);
+    b.add_output(t, q, 1);
+    let m = b.build_model();
 
-    let statuses = assert_invariants_hold(&net, &net, initial.clone(), |m| m);
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
     assert_eq!(statuses.len(), 1);
     let (y, status) = &statuses[0];
     assert_eq!(y.entries(), [(p, 1), (q, 1)]);
     assert_eq!(status, &InvariantStatus::CapacityUnproven(vec![q]));
-    assert!(
-        varies(&net, initial, y),
-        "clamping really does lose a token"
-    );
+    assert!(varies(&m.net, m.initial, y), "clamping really does lose a token");
 }
 
-/// Two workers and a lock, as a P/T net: `idle_i`, `crit_i` (control) and
-/// `lock` (resource, capacity `lock_capacity`).
-fn pt_mutex(lock_capacity: Option<usize>) -> (PtNet, Marking) {
-    let mut net = PtNet::new();
-    let lock = net.add_place(
-        "lock",
-        PtPlaceKind {
-            capacity: lock_capacity,
-            ..PtPlaceKind::resource()
-        },
-    );
+fn mutex_net(lock_capacity: Option<usize>) -> (UniversalNet, Marking) {
+    let mut b = UniversalBuilder::new();
+    let lock_kind = UniversalPlace::labeled("lock")
+        .with_role(PlaceRoleTag::Resource)
+        .with_capacity(lock_capacity, CapacityPolicy::Clamp);
+    let lock = b.add_marked_place("lock", lock_kind, 1);
     for i in 0..2 {
-        let idle = net.add_place(format!("idle{i}"), pt_place(None));
-        let crit = net.add_place(format!("crit{i}"), pt_place(None));
-        let enter = net.add_transition(
-            format!("enter{i}"),
-            PtTransitionKind::new(TransitionType::Lock(0)),
+        let idle = b.add_marked_place(
+            format!("idle{i}"),
+            UniversalPlace::labeled("idle").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+            1,
         );
-        net.add_arc(idle, enter, ArcDir::Input, 1, ());
-        net.add_arc(lock, enter, ArcDir::Input, 1, ());
-        net.add_arc(crit, enter, ArcDir::Output, 1, ());
-        let leave = net.add_transition(
-            format!("leave{i}"),
-            PtTransitionKind::new(TransitionType::Unlock(0)),
+        let crit = b.add_marked_place(
+            format!("crit{i}"),
+            UniversalPlace::labeled("crit").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+            0,
         );
-        net.add_arc(crit, leave, ArcDir::Input, 1, ());
-        net.add_arc(idle, leave, ArcDir::Output, 1, ());
-        net.add_arc(lock, leave, ArcDir::Output, 1, ());
+        let enter = b.add_labeled_transition(format!("enter{i}"), "lock");
+        b.add_input(idle, enter, 1);
+        b.add_input(lock, enter, 1);
+        b.add_output(enter, crit, 1);
+        let leave = b.add_labeled_transition(format!("leave{i}"), "unlock");
+        b.add_input(crit, leave, 1);
+        b.add_output(leave, idle, 1);
+        b.add_output(leave, lock, 1);
     }
-    (net, Marking::new(vec![1, 1, 0, 1, 0]))
+    let m = b.build_model();
+    (m.net, m.initial)
 }
 
 #[test]
 fn a_bounded_place_the_semiflow_keeps_below_capacity_is_proven() {
-    let (net, initial) = pt_mutex(Some(1));
+    let (net, initial) = mutex_net(Some(1));
     let statuses = assert_invariants_hold(&net, &net, initial, |m| m);
-    // idle_i + crit_i for each worker, and lock + crit0 + crit1.
     assert_eq!(statuses.len(), 3);
     assert!(statuses.iter().all(|(_, s)| *s == InvariantStatus::Holds));
 }
 
 #[test]
 fn a_rejecting_net_holds_an_invariant_the_conservative_check_cannot_prove() {
-    // A CVN worker and a mutex. The CVN *rejects* a firing that would overfill
-    // a resource place, so no P-semiflow is ever broken by capacity; the check
-    // reads only `PlaceCapacity` and so can be more cautious than that.
-    let mut b = CvnBuilder::new();
-    let lock = b.add_marked_place("m", PlaceKind::Resource(ResourceType::Mutex), 1);
-    let idle = b.add_marked_place("idle", PlaceKind::Control(ControlSub::BasicBlock), 1);
-    let crit = b.add_place("crit", PlaceKind::Control(ControlSub::BasicBlock));
-    let enter = b.add_transition("enter", CvnTransition::new(TransitionKind::Lock));
-    b.add_input_arc(idle, enter, 1, BoolExpr::True);
-    b.add_input_arc(lock, enter, 1, BoolExpr::True);
-    b.add_output_arc(enter, crit, 1, None);
-    let leave = b.add_transition("leave", CvnTransition::new(TransitionKind::Unlock));
-    b.add_input_arc(crit, leave, 1, BoolExpr::True);
-    b.add_output_arc(leave, idle, 1, None);
-    b.add_output_arc(leave, lock, 1, None);
-    let (net, mut initial) = b.build();
+    let mut b = UniversalBuilder::new();
+    let lock = b.add_bounded_place("m", "mutex", 1, 1, CapacityPolicy::Reject);
+    let idle = b.add_labeled_place("idle", "idle", 1);
+    let crit = b.add_labeled_place("crit", "crit", 0);
+    let enter = b.add_labeled_transition("enter", "lock");
+    b.add_input(idle, enter, 1);
+    b.add_input(lock, enter, 1);
+    b.add_output(enter, crit, 1);
+    let leave = b.add_labeled_transition("leave", "unlock");
+    b.add_input(crit, leave, 1);
+    b.add_output(leave, idle, 1);
+    b.add_output(leave, lock, 1);
+    let mut m = b.build_model();
 
-    // idle + crit = 1 and m + crit = 1: the second touches the capacity-1
-    // mutex, and the bound (1 / 1 ≤ 1) proves it.
-    let statuses = assert_invariants_hold(&net, &net, initial.clone(), |s| &s.marking);
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
     assert_eq!(statuses.len(), 2);
     assert!(statuses.iter().all(|(_, s)| *s == InvariantStatus::Holds));
 
-    // Start with two tokens on the mutex place. m + crit = 2 now exceeds what
-    // the bound can vouch for, so the check says "unproven" — yet the CVN
-    // rejects the `leave` that would push m to 2, and the sum never changes.
-    initial.marking.set(lock, 2);
-    let statuses = assert_invariants_hold(&net, &net, initial.clone(), |s| &s.marking);
+    m.initial.set(lock, 2);
+    let statuses = assert_invariants_hold(&m.net, &m.net, m.initial.clone(), |mk| mk);
     let (law, status) = statuses
         .iter()
         .find(|(y, _)| y.coefficient(lock) == 1)
         .unwrap();
     assert_eq!(status, &InvariantStatus::CapacityUnproven(vec![lock]));
-    let expected = law.weighted_sum(&initial.marking).unwrap();
-    let graph = explore(&net, initial, &AnalysisConfig::default());
+    let expected = law.weighted_sum(&m.initial).unwrap();
+    let graph = explore(&m.net, m.initial, &AnalysisConfig::default());
     assert!(
         graph
             .states
             .iter()
-            .all(|s| law.weighted_sum(&s.marking).unwrap() == expected)
+            .all(|s| law.weighted_sum(s).unwrap() == expected)
     );
 }
 
-// ── Restricting the support by label ─────────────────────────────────────
-
-/// Two threads taking two locks in opposite orders.
-/// Places: x, y, then a0..a3 and b0..b3 (start, holding one, holding both, end).
-fn lock_order() -> (PtNet, Marking) {
-    let mut net = PtNet::new();
-    let x = net.add_place("x", PtPlaceKind::resource());
-    let y = net.add_place("y", PtPlaceKind::resource());
+fn lock_order() -> (UniversalNet, Marking) {
+    let mut b = UniversalBuilder::new();
+    let x = b.add_marked_place(
+        "x",
+        UniversalPlace::labeled("x").with_role(PlaceRoleTag::Resource),
+        1,
+    );
+    let y = b.add_marked_place(
+        "y",
+        UniversalPlace::labeled("y").with_role(PlaceRoleTag::Resource),
+        1,
+    );
     for (name, first, second) in [("a", x, y), ("b", y, x)] {
         let subs = [
             ControlSub::FunctionStart,
@@ -562,41 +541,46 @@ fn lock_order() -> (PtNet, Marking) {
         let at: Vec<PlaceId> = subs
             .iter()
             .enumerate()
-            .map(|(i, &sub)| net.add_place(format!("{name}{i}"), PtPlaceKind::control(sub)))
+            .map(|(i, &sub)| {
+                let tok = usize::from(i == 0);
+                b.add_marked_place(
+                    format!("{name}{i}"),
+                    UniversalPlace::labeled(format!("{name}{i}"))
+                        .with_role(PlaceRoleTag::Control(sub)),
+                    tok,
+                )
+            })
             .collect();
         let steps = [(0, Some(first)), (1, Some(second)), (2, None)];
         for (i, takes) in steps {
-            let t = net.add_transition(
-                format!("{name}{i}"),
-                PtTransitionKind::new(TransitionType::Normal),
-            );
-            net.add_arc(at[i], t, ArcDir::Input, 1, ());
-            net.add_arc(at[i + 1], t, ArcDir::Output, 1, ());
+            let t = b.add_labeled_transition(format!("{name}{i}"), "step");
+            b.add_input(at[i], t, 1);
+            b.add_output(t, at[i + 1], 1);
             match takes {
-                Some(lock) => net.add_arc(lock, t, ArcDir::Input, 1, ()),
+                Some(lock) => b.add_input(lock, t, 1),
                 None => {
-                    net.add_arc(first, t, ArcDir::Output, 1, ());
-                    net.add_arc(second, t, ArcDir::Output, 1, ());
+                    b.add_output(t, first, 1);
+                    b.add_output(t, second, 1);
                 }
             }
         }
     }
-    (net, Marking::new(vec![1, 1, 1, 0, 0, 0, 1, 0, 0, 0]))
+    let m = b.build_model();
+    (m.net, m.initial)
 }
 
 #[test]
 fn restricting_to_resources_and_inner_control_points_finds_one_law_per_lock() {
     let (net, initial) = lock_order();
     let all = p_semiflows(&net, limits()).unwrap();
-    // One per thread (a0+a1+a2+a3, b0+…+b3) and one per lock.
     assert_eq!(all.len(), 4);
 
     let inner = p_semiflows_within(
         &net,
         |p| {
             !matches!(
-                p.label(),
-                PlaceClass::Control(ControlSub::FunctionStart | ControlSub::FunctionEnd)
+                p.kind.role,
+                PlaceRoleTag::Control(ControlSub::FunctionStart | ControlSub::FunctionEnd)
             )
         },
         limits(),
@@ -610,17 +594,11 @@ fn restricting_to_resources_and_inner_control_points_finds_one_law_per_lock() {
             .expect("every lock is covered");
         assert!(
             law.support()
-                .any(|p| net.place(p).unwrap().kind.place_type.control().is_some()),
+                .any(|p| matches!(net.place(p).unwrap().kind.role, PlaceRoleTag::Control(_))),
             "and its law involves the control points that hold it"
         );
-        assert_eq!(
-            p_invariant_status(&net, law, &initial),
-            InvariantStatus::Holds
-        );
-        assert!(
-            all.contains(law),
-            "a restricted semiflow is a semiflow of the net"
-        );
+        assert_eq!(p_invariant_status(&net, law, &initial), InvariantStatus::Holds);
+        assert!(all.contains(law), "a restricted semiflow is a semiflow of the net");
     }
     let names = |y: &PSemiflow| -> Vec<String> {
         y.support()
@@ -631,23 +609,19 @@ fn restricting_to_resources_and_inner_control_points_finds_one_law_per_lock() {
     assert_eq!(names(&inner[1]), ["y", "a2", "b1", "b2"]);
 }
 
-// ── Limits ───────────────────────────────────────────────────────────────
-
 #[test]
 fn coefficients_that_do_not_fit_are_an_error_not_a_wrong_answer() {
-    // Column k forces y(p_{k+1}) = 2^62 · y(p_k): the coefficients grow past
-    // i128 by the third place.
-    let mut b = LabeledBuilder::new();
+    let mut b = UniversalBuilder::new();
     let ps: Vec<_> = (0..4)
-        .map(|i| b.add_place(format!("p{i}"), Tag(())))
+        .map(|i| b.add_labeled_place(format!("p{i}"), "", 0))
         .collect();
     for k in 0..3 {
-        let t = b.add_transition(format!("t{k}"), Tag(()));
-        b.add_input_arc(ps[k], t, 1 << 62);
-        b.add_output_arc(ps[k + 1], t, 1);
+        let t = b.add_labeled_transition(format!("t{k}"), "");
+        b.add_input(ps[k], t, 1 << 62);
+        b.add_output(t, ps[k + 1], 1);
     }
-    let (net, _) = b.build();
-    assert_eq!(p_semiflows(&net, limits()), Err(SemiflowError::Overflow));
+    let m = b.build_model();
+    assert_eq!(p_semiflows(&m.net, limits()), Err(SemiflowError::Overflow));
 }
 
 #[test]

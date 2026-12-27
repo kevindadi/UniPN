@@ -2,17 +2,16 @@
 //!
 //! This module extends [`UniversalNet`](super::UniversalNet) orthogonally with
 //! token color sorts ([`ColorSort`]), arc/transition guards, updates, scope
-//! drops, havoc sets, colored arc inscriptions, and an initial data/token store
-//! ([`DataStoreSpec`]). It unifies UniPN's [`CvnNet`](crate::cvn::CvnNet) and
-//! [`HlnNet`](crate::hln::HlnNet) alongside external CPN Tools and ISO/IEC
-//! 15909 HLPNG representations without introducing new dependencies.
+//! havocking sets, colored arc inscriptions, and an initial data/token store
+//! ([`DataStoreSpec`]). It covers colored and data-bearing Petri nets
+//! (including CPN Tools, ISO/IEC 15909 HLPNG, and Data Petri Nets) without
+//! introducing external dependencies.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cvn::expr::{BoolExpr, VarUpdate};
-use crate::hln::{ControlToken, HlnVal};
+use super::expr::{BoolExpr, DataVal, VarUpdate};
 use crate::net::PlaceId;
 
 /// Token color sort carried by a [`UniversalPlace`](super::UniversalPlace).
@@ -29,9 +28,6 @@ pub enum ColorSort {
     String,
     /// Finite enumeration sort.
     Enum(Vec<String>),
-    /// Colored control-flow token carrying thread identity, call stack, and
-    /// held-lock state (`HlnNet`).
-    ThreadToken,
     /// Arbitrary external CPN / HLPNG color sort name.
     Named(String),
 }
@@ -64,10 +60,10 @@ pub struct ArcDataSpec {
     /// Optional simultaneous variable update performed on output arcs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<VarUpdate>,
-    /// Variables removed from the store when a scope ends (`CvnArcKind::DropVars`).
+    /// Variables removed from the store when a scope ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop_vars: Vec<String>,
-    /// Variables havocked to `Unknown` when firing (`HlnArcKind::Havoc`).
+    /// Variables havocked to `Unknown` when firing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub havoc_vars: Vec<String>,
     /// Optional colored multiset / CPN arc expression.
@@ -190,15 +186,15 @@ impl TransitionDataSpec {
 /// tokens carried by a [`UniversalModel`](super::UniversalModel).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DataStoreSpec {
-    /// Initial values of named variables (`CvnExtra::vars` / `HlnState::vars`).
+    /// Initial values of named variables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub init_vars: BTreeMap<String, HlnVal>,
-    /// Inclusive integer bounds keeping CVN/HLPN state spaces finite.
+    pub init_vars: BTreeMap<String, DataVal>,
+    /// Inclusive integer bounds keeping variable state spaces finite.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub domains: BTreeMap<String, (i64, i64)>,
-    /// Initial colored control tokens per place (`HlnState::control_tokens`).
+    /// Initial colored tokens per place.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub initial_tokens: BTreeMap<PlaceId, Vec<ControlToken>>,
+    pub initial_tokens: BTreeMap<PlaceId, Vec<DataVal>>,
 }
 
 impl DataStoreSpec {

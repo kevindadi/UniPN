@@ -1,41 +1,21 @@
 [package]
 name = "unipn"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "A generic Petri-net model shared by P/T, timed, and colored verification nets"
+description = "A pure intermediate-layer Petri-net library with composable profiles, explicit degradations, codecs, and net-agnostic analyses"
 license = "MIT"
 repository = "https://github.com/kevindadi/UniPN"
 
-# `unipn` stays the root package so a downstream `path = "../UniPN"` keeps
-# resolving; the converters are members alongside it.
-[workspace]
-members = ["transfer"]
-# The ConcIR submodule is a reference, not a member: its schema and its examples
-# are what `unipn-transfer` reads and tests against, but nothing here builds it.
-# `transfer/schema-sync` is the one crate that depends on it, and it is its own
-# workspace so that an uninitialized submodule cannot break this one.
-exclude = ["third_party", "transfer/schema-sync"]
-
-[workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
 [features]
 default = ["timed"]
-# DBM / state-class reachability (`analysis::timed`). The timed *model*
-# (`TimedNet`, discrete `NetLike`) is always available; clock zones stay
-# in `StateClass`, not in `NetLike::State`.
+# Dense-time DBM state-class reachability (`analysis::tpn`).
 timed = []
 
 [package.metadata.docs.rs]
 all-features = true
 
 [dependencies]
-serde.workspace = true
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-serde_json.workspace = true
-
-[[test]]
-name = "timed_analysis"
-required-features = ["timed"]
+serde_json = "1"

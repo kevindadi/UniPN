@@ -63,11 +63,8 @@ pub enum ControlSub {
 /// A place is either a point in some thread's control flow or a shared
 /// resource — the dichotomy every analysis in the crate branches on.
 ///
-/// `R` is the frontend's resource payload: [`ResourceType`] for the CVN, `()`
-/// for P/T. Deriving `Ord` is conditional on `R`, so `PlaceClass<()>` is
-/// orderable whether or not the CVN's payload is.
-///
-/// [`ResourceType`]: crate::cvn::ResourceType
+/// `R` is the caller's resource payload (`()` when untyped). Deriving `Ord` is
+/// conditional on `R`, so `PlaceClass<()>` is always orderable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PlaceClass<R> {
     Control(ControlSub),

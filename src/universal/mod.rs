@@ -1,10 +1,10 @@
-//! Universal Petri-net superclass core (LPN, GTSPN, and CPN/HLPN profiles with
-//! explicit degradation ledger).
+//! Universal Petri-net intermediate representation (LPN, GTSPN, and CPN/HLPN
+//! profiles with explicit degradation ledger, codecs, and backend traits).
 //!
 //! [`UniversalModel`] hosts a single [`UniversalNet`] graph tagged with a
 //! composable [`UnipnProfile`], an optional [`DataStoreSpec`], and an explicit
-//! [`DegradationReport`]. This module implements the full superclass product
-//! lattice:
+//! [`DegradationReport`]. Rather than shipping separate frontend net types,
+//! every Petri-net family is expressed as a profile slice over this one model:
 //!
 //! - ordinary Place/Transition nets (`Pt`);
 //! - extended arc directions (`Read`, `Inhibitor`, `Reset`, `Broadcast`);
@@ -18,9 +18,11 @@
 pub mod backend;
 pub mod codec;
 pub mod convert;
+pub mod expr;
 pub mod formats;
 pub mod gtspn;
 pub mod hlpn;
+pub mod interval;
 pub mod lpn;
 pub mod profile;
 pub mod semantics;
@@ -29,11 +31,14 @@ pub use backend::{
     BackendResult, BackendTraceStep, BackendVerdict, BuiltinLpnBackend, PnBackend, QuerySpec,
 };
 pub use codec::{CodecError, ExternalCodec, IdMap};
-pub use formats::{LolaCodec, OrisCodec, PnmlCodec, RomeoCodec, TapaalCodec, TinaCodec};
-pub use gtspn::{
-    ArcTiming, ClockPolicy, Distribution, DistributionError, TimingSpec, time_interval_to_interval,
+pub use expr::{
+    BoolExpr, CmpOp, ConcreteVal, DataVal, Expr, GuardResult, Op, Val, VarUpdate, eval_expr,
+    eval_guard,
 };
+pub use formats::{LolaCodec, OrisCodec, PnmlCodec, RomeoCodec, TapaalCodec, TinaCodec};
+pub use gtspn::{ArcTiming, ClockPolicy, Distribution, DistributionError, TimingSpec};
 pub use hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
+pub use interval::{Interval, IntervalError, UpperBound};
 pub use lpn::{
     CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalBuilder,
     UniversalModel, UniversalNet, UniversalPlace, UniversalTransition,
@@ -42,3 +47,6 @@ pub use profile::{
     ApproximationKind, DegradationEntry, DegradationReport, ProfileFlag, UnipnProfile,
 };
 pub use semantics::PriorityView;
+
+/// Hint marker kept empty; callers select codecs by type or format id.
+pub use codec::ExternalCodec as ExternalFormatHint;

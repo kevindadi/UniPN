@@ -2,22 +2,22 @@
 //!
 //! This module defines the single structural representation shared across the
 //! UniPN superclass hierarchy. Ordinary P/T nets, labeled nets, and
-//! concurrency-role nets (`PtNet`) all lift into [`UniversalModel`] without
-//! loss of structure or semantics, while keeping extension metadata fields
-//! ready for timed/stochastic (GTSPN) and color/data (CPN/HLPN) profiles.
+//! concurrency-role nets all live inside [`UniversalModel`] without loss of
+//! structure or semantics, while keeping extension metadata fields ready for
+//! timed/stochastic (GTSPN) and color/data (CPN/HLPN) profiles.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cvn::expr::{BoolExpr, VarUpdate};
 use crate::net::{
     ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TransitionId, TransitionRole,
 };
-use crate::tpn::Interval;
 
+use super::expr::{BoolExpr, VarUpdate};
 use super::gtspn::{ArcTiming, Distribution, DistributionError, TimingSpec};
 use super::hlpn::{ArcDataSpec, ColorSort, DataStoreSpec, TransitionDataSpec};
+use super::interval::Interval;
 use super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
 /// How a bounded place responds when a transition tries to push its token

@@ -20,27 +20,21 @@
 //! incidence matrix (Farkas), and says which P-semiflows are invariants of a
 //! net's behavior given its reset arcs and capacities.
 //!
-//! P/T analysis lives in [`pt`] and CVN analysis in [`cvn`]. Timed
-//! (DBM/state-class) analysis is `analysis::timed` when the `timed` feature is
-//! enabled.
+//! Dense-time state-class reachability over [`UniversalNet`](crate::universal::UniversalNet)
+//! lives in `analysis::tpn` when the `timed` feature is enabled.
 
-pub mod cvn;
 mod hash;
 pub mod invariants;
 pub mod labels;
 pub mod obligations;
 pub mod por;
-pub mod pt;
 pub mod refinement;
 pub mod temporal;
-#[cfg(feature = "timed")]
-pub mod timed;
 #[cfg(feature = "timed")]
 pub mod tpn;
 
 pub use obligations::{
-    BugKind, HlnObligationView, ObligationReport, ObligationStateView, ObligationViolation,
-    check_hln_obligations, check_obligations_graph,
+    BugKind, ObligationReport, ObligationStateView, ObligationViolation, check_obligations_graph,
 };
 pub use por::{AmpleSelection, PorActionSig, PorGraph, PorSystem, explore_por, select_ample_indices};
 pub use refinement::{
@@ -325,10 +319,7 @@ pub fn conflict_sets<PK, TK, AK>(net: &Net<PK, TK, AK>) -> Vec<(TransitionId, Tr
 
 /// The transitions that never fired on any edge of `graph`, in id order.
 ///
-/// Behavioral dead code: for the CVN a plan step that can never run, for P/T an
-/// unreachable branch. A frontend that groups transitions (the CVN's
-/// disjunctive families) folds the result afterwards — see
-/// [`cvn::find_dead_transitions`].
+/// Callers that group transitions into families can fold the returned IDs afterwards.
 pub fn unfired_transitions<PK, TK, AK, S>(
     net: &Net<PK, TK, AK>,
     graph: &ReachabilityGraph<S>,

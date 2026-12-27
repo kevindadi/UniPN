@@ -1,10 +1,10 @@
 //! Integration tests for branch-pruning stuttering refinement
 //! (`unipn::analysis::refinement`).
 
-use unipn::ControlSub;
-use unipn::analysis::refinement::{check_net_refinement, check_stuttering_refinement};
-use unipn::analysis::{AnalysisConfig, explore};
-use unipn::pt::{PtBuilder, PtPlaceKind, PtTransitionKind, TransitionType};
+use unipn::{
+    AnalysisConfig, ControlSub, PlaceRoleTag, UniversalBuilder, check_net_refinement,
+    check_stuttering_refinement, explore,
+};
 
 #[test]
 fn stuttering_and_branch_pruning_pass_simulation() {
@@ -178,58 +178,67 @@ fn deadlock_and_lock_tau_divergence_detection() {
 #[test]
 fn check_net_refinement_wrapper_on_petri_nets() {
     // Spec net: lock -> unlock
-    let mut sb = PtBuilder::new();
-    let s0 = sb.add_marked_place("s0", PtPlaceKind::control(ControlSub::FunctionStart), 1);
-    let s1 = sb.add_place("s1", PtPlaceKind::control(ControlSub::BasicBlock));
-    let s2 = sb.add_place("s2", PtPlaceKind::control(ControlSub::FunctionEnd));
-    let sm = sb.add_marked_place("m", PtPlaceKind::resource(), 1);
-    let st_lock = sb.add_transition("lock", PtTransitionKind::new(TransitionType::Lock(0)));
-    sb.add_input_arc(s0, st_lock, 1);
-    sb.add_input_arc(sm, st_lock, 1);
-    sb.add_output_arc(s1, st_lock, 1);
-    let st_unlock = sb.add_transition("unlock", PtTransitionKind::new(TransitionType::Unlock(0)));
-    sb.add_input_arc(s1, st_unlock, 1);
-    sb.add_output_arc(s2, st_unlock, 1);
-    sb.add_output_arc(sm, st_unlock, 1);
-    let (spec_net, spec_init) = sb.build();
-    let spec_graph = explore(&spec_net, spec_init, &AnalysisConfig::default());
+    let mut sb = UniversalBuilder::new();
+    let s0 = sb.add_labeled_place("s0", "Start", 1);
+    sb.net_mut().places[s0.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionStart);
+    let s1 = sb.add_labeled_place("s1", "Mid", 0);
+    sb.net_mut().places[s1.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
+    let s2 = sb.add_labeled_place("s2", "End", 0);
+    sb.net_mut().places[s2.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionEnd);
+    let sm = sb.add_labeled_place("m", "Lock", 1);
+    sb.net_mut().places[sm.index()].kind.role = PlaceRoleTag::Resource;
+    let st_lock = sb.add_labeled_transition("lock", "lock(0)");
+    sb.add_input(s0, st_lock, 1);
+    sb.add_input(sm, st_lock, 1);
+    sb.add_output(st_lock, s1, 1);
+    let st_unlock = sb.add_labeled_transition("unlock", "unlock(0)");
+    sb.add_input(s1, st_unlock, 1);
+    sb.add_output(st_unlock, s2, 1);
+    sb.add_output(st_unlock, sm, 1);
+    let spec_model = sb.build_model();
+    let spec_graph = explore(
+        &spec_model.net,
+        spec_model.initial.clone(),
+        &AnalysisConfig::default(),
+    );
 
     // Impl net: lock -> tau_work -> unlock
-    let mut ib = PtBuilder::new();
-    let i0 = ib.add_marked_place("i0", PtPlaceKind::control(ControlSub::FunctionStart), 1);
-    let i1 = ib.add_place("i1", PtPlaceKind::control(ControlSub::BasicBlock));
-    let i2 = ib.add_place("i2", PtPlaceKind::control(ControlSub::BasicBlock));
-    let i3 = ib.add_place("i3", PtPlaceKind::control(ControlSub::FunctionEnd));
-    let im = ib.add_marked_place("m", PtPlaceKind::resource(), 1);
-    let it_lock = ib.add_transition("lock", PtTransitionKind::new(TransitionType::Lock(0)));
-    ib.add_input_arc(i0, it_lock, 1);
-    ib.add_input_arc(im, it_lock, 1);
-    ib.add_output_arc(i1, it_lock, 1);
-    let it_work = ib.add_transition("work", PtTransitionKind::new(TransitionType::Goto));
-    ib.add_input_arc(i1, it_work, 1);
-    ib.add_output_arc(i2, it_work, 1);
-    let it_unlock = ib.add_transition("unlock", PtTransitionKind::new(TransitionType::Unlock(0)));
-    ib.add_input_arc(i2, it_unlock, 1);
-    ib.add_output_arc(i3, it_unlock, 1);
-    ib.add_output_arc(im, it_unlock, 1);
-    let (impl_net, impl_init) = ib.build();
-    let impl_graph = explore(&impl_net, impl_init, &AnalysisConfig::default());
+    let mut ib = UniversalBuilder::new();
+    let i0 = ib.add_labeled_place("i0", "Start", 1);
+    ib.net_mut().places[i0.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionStart);
+    let i1 = ib.add_labeled_place("i1", "Mid1", 0);
+    ib.net_mut().places[i1.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
+    let i2 = ib.add_labeled_place("i2", "Mid2", 0);
+    ib.net_mut().places[i2.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
+    let i3 = ib.add_labeled_place("i3", "End", 0);
+    ib.net_mut().places[i3.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionEnd);
+    let im = ib.add_labeled_place("m", "Lock", 1);
+    ib.net_mut().places[im.index()].kind.role = PlaceRoleTag::Resource;
+    let it_lock = ib.add_labeled_transition("lock", "lock(0)");
+    ib.add_input(i0, it_lock, 1);
+    ib.add_input(im, it_lock, 1);
+    ib.add_output(it_lock, i1, 1);
+    let it_work = ib.add_labeled_transition("work", "");
+    ib.add_input(i1, it_work, 1);
+    ib.add_output(it_work, i2, 1);
+    let it_unlock = ib.add_labeled_transition("unlock", "unlock(0)");
+    ib.add_input(i2, it_unlock, 1);
+    ib.add_output(it_unlock, i3, 1);
+    ib.add_output(it_unlock, im, 1);
+    let impl_model = ib.build_model();
+    let impl_graph = explore(
+        &impl_model.net,
+        impl_model.initial.clone(),
+        &AnalysisConfig::default(),
+    );
 
     let res = check_net_refinement(
         &impl_graph,
         &spec_graph,
-        |t| match impl_net.transition(t).unwrap().kind.transition_type {
-            TransitionType::Lock(id) => Some(format!("lock({id})")),
-            TransitionType::Unlock(id) => Some(format!("unlock({id})")),
-            _ => None,
-        },
-        |t| match spec_net.transition(t).unwrap().kind.transition_type {
-            TransitionType::Lock(id) => Some(format!("lock({id})")),
-            TransitionType::Unlock(id) => Some(format!("unlock({id})")),
-            _ => None,
-        },
-        |m| impl_net.is_deadlock(m),
-        |m| spec_net.is_deadlock(m),
+        |t| impl_model.net.transition(t).and_then(|tr| tr.kind.observable_label().map(str::to_string)),
+        |t| spec_model.net.transition(t).and_then(|tr| tr.kind.observable_label().map(str::to_string)),
+        |m| impl_model.net.is_deadlock(m),
+        |m| spec_model.net.is_deadlock(m),
         |m| m.tokens(im) == 0,
         |m| m.tokens(sm) == 0,
     );

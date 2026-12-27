@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::net::ArcDir;
-use crate::tpn::Interval;
+use super::super::interval::Interval;
 
 use super::super::codec::{CodecError, ExternalCodec, IdMap};
 use super::super::gtspn::{ArcTiming, TimingSpec};

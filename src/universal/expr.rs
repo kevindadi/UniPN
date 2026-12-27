@@ -1,15 +1,12 @@
-//! Values, expressions and guards — the CVN data model.
-//!
-//! A pure P/T net does not model data. The CVN keeps a variable store in its
-//! state `extra` payload and uses this module for input-arc guards
-//! ([`BoolExpr`]) and output-arc updates ([`VarUpdate`]).
+//! Generic data values, three-valued expressions, guards, and updates shared
+//! across `UniversalModel`'s optional color/data profiles.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// A fully-known concrete value.
+/// A fully known scalar value used inside [`Val`], [`Expr`], and [`BoolExpr`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConcreteVal {
     Bool(bool),
@@ -46,7 +43,7 @@ impl fmt::Display for ConcreteVal {
     }
 }
 
-/// A value in the variable store. `Unknown`(⊤) is the absorbing element.
+/// A scalar value in a variable store where `Unknown` is the absorbing top element.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Val {
     Concrete(ConcreteVal),
@@ -57,15 +54,19 @@ impl Val {
     pub fn bool(b: bool) -> Self {
         Self::Concrete(ConcreteVal::Bool(b))
     }
+
     pub fn int(i: i64) -> Self {
         Self::Concrete(ConcreteVal::Int(i))
     }
+
     pub fn float(f: f64) -> Self {
         Self::Concrete(ConcreteVal::Float(f))
     }
+
     pub fn string(s: impl Into<String>) -> Self {
         Self::Concrete(ConcreteVal::Str(s.into()))
     }
+
     pub fn enum_val(s: impl Into<String>) -> Self {
         Self::Concrete(ConcreteVal::Enum(s.into()))
     }
@@ -75,7 +76,113 @@ impl fmt::Display for Val {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Concrete(v) => write!(f, "{v}"),
-            Self::Unknown => write!(f, "⊤"),
+            Self::Unknown => write!(f, "Unknown"),
+        }
+    }
+}
+
+/// Lossless structured runtime value for colored tokens and initial data stores.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum DataVal {
+    Bool(bool),
+    Int(i64),
+    Float(u64),
+    Str(String),
+    Enum(String),
+    Struct(BTreeMap<String, DataVal>),
+    Array(Vec<DataVal>),
+    Unknown,
+}
+
+impl DataVal {
+    pub fn bool(b: bool) -> Self {
+        Self::Bool(b)
+    }
+
+    pub fn int(i: i64) -> Self {
+        Self::Int(i)
+    }
+
+    pub fn float(f: f64) -> Self {
+        Self::Float(f.to_bits())
+    }
+
+    pub fn str(s: impl Into<String>) -> Self {
+        Self::Str(s.into())
+    }
+
+    pub fn enum_val(s: impl Into<String>) -> Self {
+        Self::Enum(s.into())
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// Project a structured [`DataVal`] into a scalar [`Val`] for guard evaluation.
+    pub fn to_scalar_val(&self) -> Val {
+        match self {
+            Self::Bool(b) => Val::Concrete(ConcreteVal::Bool(*b)),
+            Self::Int(i) => Val::Concrete(ConcreteVal::Int(*i)),
+            Self::Float(bits) => Val::Concrete(ConcreteVal::Float(f64::from_bits(*bits))),
+            Self::Str(s) => Val::Concrete(ConcreteVal::Str(s.clone())),
+            Self::Enum(s) => Val::Concrete(ConcreteVal::Enum(s.clone())),
+            Self::Struct(_) | Self::Array(_) | Self::Unknown => Val::Unknown,
+        }
+    }
+
+    /// Lift a scalar [`Val`] into a structured [`DataVal`].
+    pub fn from_scalar_val(v: &Val) -> Self {
+        match v {
+            Val::Concrete(ConcreteVal::Bool(b)) => Self::Bool(*b),
+            Val::Concrete(ConcreteVal::Int(i)) => Self::Int(*i),
+            Val::Concrete(ConcreteVal::Float(f)) => Self::Float(f.to_bits()),
+            Val::Concrete(ConcreteVal::Str(s)) => Self::Str(s.clone()),
+            Val::Concrete(ConcreteVal::Enum(s)) => Self::Enum(s.clone()),
+            Val::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl fmt::Display for DataVal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Int(i) => write!(f, "{i}"),
+            Self::Float(bits) => write!(f, "{}", f64::from_bits(*bits)),
+            Self::Str(s) => write!(f, "\"{s}\""),
+            Self::Enum(s) => write!(f, "{s}"),
+            Self::Struct(fields) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, "{k}:{v}")?;
+                }
+                write!(f, "}}")
+            }
+            Self::Array(items) => {
+                write!(f, "[")?;
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                write!(f, "]")
+            }
+            Self::Unknown => write!(f, "Unknown"),
         }
     }
 }
@@ -113,7 +220,7 @@ pub enum Expr {
     },
 }
 
-/// Boolean guard (three-valued evaluation).
+/// Boolean guard using three-valued logic.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BoolExpr {
     True,
@@ -127,11 +234,11 @@ pub enum BoolExpr {
     Not(Box<BoolExpr>),
 }
 
-/// Variable update map.
+/// Simultaneous variable update map.
 pub type VarUpdate = BTreeMap<String, Expr>;
 
-/// Three-valued guard result. `Unknown` is treated as satisfied
-/// (over-approximation).
+/// Three-valued guard evaluation result. `Unknown` is treated as potentially
+/// satisfied (over-approximation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GuardResult {
     True,

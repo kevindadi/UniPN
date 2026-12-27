@@ -80,11 +80,7 @@ where
 /// The label-level counterpart of
 /// [`unfired_transitions`](crate::analysis::unfired_transitions): with the
 /// canonical labeling it answers "which *kinds* of operation never happen",
-/// and with a grouping labeling it answers "which groups are entirely dead" —
-/// which is exactly the CVN's disjunctive-family rule (one dead branch of an
-/// OR is fine, a dead OR is not), and is how
-/// [`cvn::find_dead_transitions`](crate::analysis::cvn::find_dead_transitions)
-/// is written.
+/// and with a grouping labeling it answers "which groups are entirely dead".
 ///
 /// On a truncated graph a label can look dead only because the exploration
 /// stopped before reaching it; check [`ReachabilityGraph::truncated`].

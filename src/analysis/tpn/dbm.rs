@@ -3,11 +3,8 @@
 //! A DBM represents a conjunction of constraints `x_i − x_j ≤ c` (non-strict)
 //! or `x_i − x_j < c` (strict), where `x_0` is the reference clock (value 0)
 //! and each other `x_i` is a clock. A bound is either `+∞` (no constraint) or a
-//! finite `(value, strict)` pair. This is a *new* DBM, separate from the PTPN
-//! one in [`analysis::timed::dbm`](crate::analysis::timed::dbm): the PTPN DBM
-//! folds open endpoints into closed integer bounds (its clock domain is
-//! integral), while this one keeps strictness so that `(0, 1)` and `[1, 1]`
-//! stay distinct in dense time.
+//! finite `(value, strict)` pair. Strictness is preserved so that `(0, 1)` and
+//! `[1, 1]` stay distinct in dense time.
 //!
 //! All arithmetic is checked: an `i64` overflow is an [`Overflow`] error, never
 //! a panic and never a wrap. [`Eq`] and [`Hash`] are meaningful on the
