@@ -66,7 +66,7 @@ cargo clippy --all-targets --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
 
-Coverage-guided `cargo-fuzz` targets (`fuzz_xml`, `fuzz_codecs`, `fuzz_net_engines`) live under `fuzz/` for local Linux/nightly fuzzing.
+Coverage-guided `cargo-fuzz` targets (`fuzz_xml`, `fuzz_codecs`, `fuzz_net_engines`) live under `fuzz/` for local Linux/nightly runs or SSH offloading via `fuzz/run_remote.ps1` / `fuzz/run_remote.sh` (`UNIPN_FUZZ_REMOTE=user@linux-host`).
 
 ## License
 

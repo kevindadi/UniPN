@@ -103,10 +103,13 @@ doc/
 - Property & differential testing (`proptest` dev-dependency only):
   - `tests/prop_algorithms.rs`: POR vs full exploration, Farkas P-/T-semiflow algebra and behavioral invariance, stuttering refinement reflexivity/stutter-invariance/transitivity/witness replay, Kleene three-valued guard monotonicity, DBM normalization idempotence, and untimed SCG equivalence.
   - `tests/prop_codecs_and_degradation.rs`: arbitrary-input codec panic-freedom + `validate()` postcondition, lossless `JsonCodec` round-trips, forgetful-functor validity, and priority relaxation over-approximation soundness.
-- Coverage-guided fuzzing (`fuzz/` standalone workspace for local Linux/nightly runs):
+- Coverage-guided fuzzing (`fuzz/` standalone workspace for local Linux/nightly runs or SSH offloading):
   - `cargo +nightly fuzz run fuzz_xml`
   - `cargo +nightly fuzz run fuzz_codecs`
   - `cargo +nightly fuzz run fuzz_net_engines`
+  - Remote Linux runner (preserves `fuzz/target/` and `fuzz/corpus/` caches; reads `UNIPN_FUZZ_REMOTE=user@linux-host`):
+    - PowerShell: `.\fuzz\run_remote.ps1 -Seconds 30 -Jobs 8 -IncludeProptest`
+    - POSIX shell: `INCLUDE_PROPTEST=1 ./fuzz/run_remote.sh 30 8`
 - Pure-English policy: all source files, comments, rustdocs, docs, tests, commits, and PR bodies must stay in English (no CJK characters).
 - Zero extra default runtime dependencies: keep default `[dependencies]` strictly limited to `serde` (`serde_json` is optional behind `json`).
 

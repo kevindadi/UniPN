@@ -2,6 +2,9 @@
 target/
 fuzz/target/
 fuzz/artifacts/
+fuzz/corpus/
+fuzz/Cargo.lock
+fuzz/fuzz-*.log
 Cargo.lock
 **/*.rs.bk
 *.pdb
