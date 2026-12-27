@@ -1,8 +1,8 @@
 //! State-class reachability for dense-time TPNs (Berthomieu–Menasche).
 //!
-//! [`StateClassSpace`] wraps a [`TpnNet`] and a [`TpnSemantics`] and implements
+//! [`StateClassSpace`] wraps a [`UniversalNet`] and a [`TpnSemantics`] and implements
 //! [`NetLike`] with [`StateClass`] as its state, so the generic
-//! [`explore`](crate::analysis::explore), [`find_deadlocks`](crate::analysis::find_deadlocks),
+//! [`explore`], [`find_deadlocks`](crate::analysis::find_deadlocks),
 //! and the label-level analyses in [`analysis::labels`](crate::analysis::labels)
 //! all work on it unchanged. [`state_class_graph`] is the one-line convenience
 //! that builds the initial class and explores.
@@ -34,11 +34,12 @@
 //!   conflicting firing consumed tokens), FEFD (First Enabled First Disabled,
 //!   [`DisablingPolicy::OldestFirst`]) discards the oldest instances; the
 //!   alternative [`DisablingPolicy::NewestFirst`] discards the newest. This
-//!   choice genuinely changes the reachable markings (see `tests/tpn.rs`).
+//!   choice genuinely changes the reachable markings.
 
 use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, explore};
 use crate::net::{Marking, TransitionId};
-use crate::tpn::{Interval, TpnNet, UpperBound};
+use crate::universal::UniversalNet;
+use crate::universal::interval::{Interval, UpperBound};
 
 use super::dbm::{Bound, Dbm, Overflow};
 use super::state_class::{InstanceKey, StateClass};
@@ -95,7 +96,7 @@ impl Default for MultiServerConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FiringPolicy {
     /// Any firable instance may fire (the non-deterministic choice). Same
-    /// reachable markings as [`OldestFirst`] (strong timed simulation,
+    /// reachable markings as [`FiringPolicy::OldestFirst`] (strong timed simulation,
     /// Boucheneb et al.); see the module docs for why the implementation fires
     /// the oldest instance for both policies.
     Any,
@@ -138,18 +139,18 @@ impl Default for TpnSemantics {
     }
 }
 
-/// A [`TpnNet`] explored under a [`TpnSemantics`], with [`StateClass`] as the
+/// A [`UniversalNet`] explored under a [`TpnSemantics`], with [`StateClass`] as the
 /// state.
 ///
 /// This is the adapter that lets the generic explorer and the label-level
 /// analyses run over the state-class graph without a second explorer.
-pub struct StateClassSpace<'a, PL, TL> {
-    net: &'a TpnNet<PL, TL>,
+pub struct StateClassSpace<'a> {
+    net: &'a UniversalNet,
     semantics: TpnSemantics,
 }
 
-impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
-    pub fn new(net: &'a TpnNet<PL, TL>, semantics: TpnSemantics) -> Self {
+impl<'a> StateClassSpace<'a> {
+    pub fn new(net: &'a UniversalNet, semantics: TpnSemantics) -> Self {
         StateClassSpace { net, semantics }
     }
 
@@ -157,7 +158,8 @@ impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
     fn interval_of(&self, t: TransitionId) -> Interval {
         self.net
             .transition(t)
-            .map_or_else(|| Interval::unbounded(0), |tr| tr.kind.interval)
+            .and_then(|tr| tr.kind.timing.as_ref())
+            .map_or_else(|| Interval::unbounded(0), |ts| ts.interval)
     }
 
     /// The enabling degree of `t` at `marking`: the minimum over its input
@@ -414,7 +416,7 @@ impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
     }
 }
 
-impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
+impl NetLike for StateClassSpace<'_> {
     type State = StateClass;
 
     fn num_places(&self) -> usize {
@@ -454,8 +456,8 @@ impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
 /// interval endpoint exceeds `i64`); a firing-time overflow during exploration
 /// is treated as "that transition cannot fire", exactly as [`NetLike::fire`]
 /// returning `None`.
-pub fn state_class_graph<PL, TL>(
-    net: &TpnNet<PL, TL>,
+pub fn state_class_graph(
+    net: &UniversalNet,
     initial: Marking,
     semantics: TpnSemantics,
     config: &AnalysisConfig,

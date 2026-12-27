@@ -16,7 +16,7 @@ pub use tapaal::TapaalCodec;
 pub use tina::TinaCodec;
 
 use crate::net::ArcDir;
-use crate::tpn::{Interval, UpperBound};
+use super::interval::{Interval, UpperBound};
 
 use super::gtspn::ClockPolicy;
 use super::lpn::{CapacityPolicy, UniversalModel};

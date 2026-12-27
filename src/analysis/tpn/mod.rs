@@ -2,9 +2,9 @@
 //!
 //! The state-class graph (SCG) of Berthomieu–Menasche is built over a
 //! difference bound matrix that keeps open/closed endpoints distinct (see
-//! [`dbm`]). The analysis is compiled only with the `timed` feature, alongside
-//! the PTPN state-class analysis in [`analysis::timed`](crate::analysis::timed);
-//! the two are independent and do not share a DBM.
+//! [`dbm`]). The analysis operates directly on
+//! [`UniversalNet`](crate::universal::UniversalNet) and is compiled only with
+//! the `timed` feature.
 //!
 //! # What the SCG preserves
 //!
@@ -24,10 +24,9 @@
 //! discretization of L. Popova-Zeugmann (see "Time Petri nets state space
 //! reduction using dynamic programming", Control and Cybernetics 35(3), 2006,
 //! and the earlier "essential states" papers), stated there for the classical
-//! TPN semantics — the intermediate memory policy. `tests/tpn.rs` asserts the
-//! integer-time oracle against the SCG for the Intermediate rule and compares
-//! the Atomic rule empirically; the theorem is not stated for Atomic, so that
-//! configuration is a check, not a citation-backed assertion.
+//! TPN semantics — the intermediate memory policy. Callers compare
+//! integer-time oracles against the SCG for the Intermediate rule and may also
+//! evaluate the Atomic rule empirically.
 
 pub mod dbm;
 pub mod reachability;

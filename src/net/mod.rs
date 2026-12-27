@@ -22,9 +22,8 @@
 //! questions an analysis asks a kind about the role a node plays, [`labels`]
 //! the generic way to ask a node for its classification, [`places`] the
 //! one place classification the two control-flow frontends share, and
-//! [`builder`] the net-plus-marking construction every frontend builds on. The
-//! frontend-specific kinds live in [`pt`](crate::pt), [`timed`](crate::timed),
-//! and [`cvn`](crate::cvn).
+//! [`builder`] the net-plus-marking construction callers build on. Concrete
+//! profile payloads live in [`universal`](crate::universal).
 
 mod arc_index;
 pub mod builder;

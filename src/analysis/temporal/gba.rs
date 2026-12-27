@@ -391,13 +391,8 @@ pub(super) fn find_fair_accepting_scc(
         }
 
         // Check all GBA generalized Büchi acceptance sets.
-        let mut gba_ok = true;
-        for k in 0..gba.num_acceptance_sets {
-            if !comp.iter().any(|&p| gba.accepting[prod_states[p].1][k]) {
-                gba_ok = false;
-                break;
-            }
-        }
+        let gba_ok = (0..gba.num_acceptance_sets)
+            .all(|k| comp.iter().any(|&p| gba.accepting[prod_states[p].1][k]));
         if !gba_ok {
             continue;
         }
@@ -492,16 +487,17 @@ pub(super) fn reconstruct_fair_lasso(
     //   1. Each GBA acceptance set `0..num_acceptance_sets`
     //   2. Each Justice constraint
     //   3. Each Compassion constraint whose `enabled` appears in `scc` (must hit `taken`)
-    let mut obligations: Vec<Vec<bool>> = Vec::new();
-    for k in 0..gba.num_acceptance_sets {
-        let mut mask = vec![false; prod_states.len()];
-        for &p in scc {
-            if gba.accepting[prod_states[p].1][k] {
-                mask[p] = true;
+    let mut obligations: Vec<Vec<bool>> = (0..gba.num_acceptance_sets)
+        .map(|k| {
+            let mut mask = vec![false; prod_states.len()];
+            for &p in scc {
+                if gba.accepting[prod_states[p].1][k] {
+                    mask[p] = true;
+                }
             }
-        }
-        obligations.push(mask);
-    }
+            mask
+        })
+        .collect();
     for j_table in &fairness.justice {
         let mut mask = vec![false; prod_states.len()];
         for &p in scc {

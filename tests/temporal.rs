@@ -1,12 +1,11 @@
 //! Integration tests for CTL and LTL model checking (`unipn::analysis::temporal`).
 
-use unipn::ControlSub;
+use unipn::{ControlSub, PlaceRoleTag, UniversalBuilder, UniversalPlace};
 use unipn::analysis::temporal::{
     CtlFormula, FairnessConstraint, LtlFormula, check_ctl, check_ctl_graph, check_ltl,
     check_ltl_graph, explain_ctl, explain_ltl,
 };
 use unipn::analysis::{AnalysisConfig, explore};
-use unipn::pt::{PtBuilder, PtPlaceKind, PtTransitionKind, TransitionType};
 
 fn ctl_atom(s: &str) -> CtlFormula<String> {
     CtlFormula::Atom { atom: s.to_owned() }
@@ -532,24 +531,40 @@ fn ltl_non_vacuity_and_explanations() {
 
 #[test]
 fn check_ctl_and_ltl_wrappers_on_petri_net() {
-    let mut b = PtBuilder::new();
-    let start = b.add_marked_place("start", PtPlaceKind::control(ControlSub::FunctionStart), 1);
-    let mid = b.add_place("mid", PtPlaceKind::control(ControlSub::BasicBlock));
-    let end = b.add_place("end", PtPlaceKind::control(ControlSub::FunctionEnd));
-    let lock = b.add_marked_place("mtx", PtPlaceKind::resource(), 1);
+    let mut b = UniversalBuilder::new();
+    let start = b.add_marked_place(
+        "start",
+        UniversalPlace::labeled("start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
+        1,
+    );
+    let mid = b.add_marked_place(
+        "mid",
+        UniversalPlace::labeled("mid").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        0,
+    );
+    let end = b.add_marked_place(
+        "end",
+        UniversalPlace::labeled("end").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let lock = b.add_marked_place(
+        "mtx",
+        UniversalPlace::labeled("mtx").with_role(PlaceRoleTag::Resource),
+        1,
+    );
 
-    let t_acq = b.add_transition("acquire", PtTransitionKind::new(TransitionType::Lock(0)));
-    b.add_input_arc(start, t_acq, 1);
-    b.add_input_arc(lock, t_acq, 1);
-    b.add_output_arc(mid, t_acq, 1);
+    let t_acq = b.add_labeled_transition("acquire", "lock(0)");
+    b.add_input(start, t_acq, 1);
+    b.add_input(lock, t_acq, 1);
+    b.add_output(t_acq, mid, 1);
 
-    let t_rel = b.add_transition("release", PtTransitionKind::new(TransitionType::Unlock(0)));
-    b.add_input_arc(mid, t_rel, 1);
-    b.add_output_arc(end, t_rel, 1);
-    b.add_output_arc(lock, t_rel, 1);
+    let t_rel = b.add_labeled_transition("release", "unlock(0)");
+    b.add_input(mid, t_rel, 1);
+    b.add_output(t_rel, end, 1);
+    b.add_output(t_rel, lock, 1);
 
-    let (net, init) = b.build();
-    let graph = explore(&net, init, &AnalysisConfig::default());
+    let model = b.build_model();
+    let graph = explore(&model.net, model.initial, &AnalysisConfig::default());
 
     let eval_state = |m: &unipn::Marking, a: &String| match a.as_str() {
         "held" => m.tokens(lock) == 0,

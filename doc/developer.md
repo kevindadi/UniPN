@@ -1,0 +1,107 @@
+# UniPN Developer Guide
+
+## 1. Constructing a `UniversalModel`
+
+Use `UniversalBuilder` to build nets across any combination of `UnipnProfile` flags. Active flags are inferred automatically on `build_model()`.
+
+```rust
+use unipn::{
+    CapacityPolicy, ClockPolicy, ColorSort, ControlSub, DataStoreSpec, DataVal, Distribution,
+    Interval, PlaceRoleTag, TimingSpec, UniversalBuilder, UniversalPlace,
+};
+
+let mut b = UniversalBuilder::new();
+let start = b.add_marked_place(
+    "start",
+    UniversalPlace::labeled("Start")
+        .with_role(PlaceRoleTag::Control(ControlSub::FunctionStart))
+        .with_color_sort(ColorSort::Int { domain: Some((0, 4)) }),
+    1,
+);
+let buf = b.add_bounded_place("buf", "Buffer", 0, 2, CapacityPolicy::Reject);
+let t = b.add_timed_transition(
+    "send",
+    "send",
+    TimingSpec::interval(Interval::closed(1, 3))
+        .with_policy(ClockPolicy::EnablingMemory)
+        .with_distribution(Distribution::Deterministic { delay: 2.0 }),
+);
+b.add_input(start, t, 1);
+b.add_output(t, buf, 1);
+
+let mut store = DataStoreSpec::new();
+store.init_vars.insert("x".to_string(), DataVal::int(0));
+let model = b.build_model().with_data_store(store);
+```
+
+## 2. Explicit Projections and Soundness Checks
+
+Always inspect the returned `DegradationReport` before treating a solver answer as exact:
+
+- `model.forget_stochastic()` — drops distributions while keeping support intervals.
+- `model.forget_timing()` — drops transition intervals and arc age intervals.
+- `model.forget_priorities()` — zeroes static and `Immediate` priorities.
+- `model.forget_data()` / `model.forget_color()` — relax data or color axes independently.
+- `model.forget_to_lpn()` — projects to the discrete LPN subset.
+- `model.to_timed_skeleton()` — projects to a clean dense-time model for `analysis::tpn::state_class_graph`.
+
+## 3. Running Analysis Engines
+
+- **Discrete exploration**: `model.explore_lpn(&AnalysisConfig::default())` or `explore(&model.net.with_priority(), model.initial.clone(), &config)`.
+- **Structural invariants**: `analysis::invariants::p_semiflows(&model.net, FarkasLimits::default())` and `p_invariant_status(&model.net, &flow, &model.initial)`.
+- **CTL / fair-LTL**: `check_ctl(&graph, &formula, eval_atom, fmt_atom)` and `check_ltl(&graph, &formula, &fairness, eval_atom, fmt_atom)`.
+- **Stuttering refinement**: `check_stuttering_refinement(...)` or `check_net_refinement(...)`.
+- **Generic obligations**: implement `ObligationStateView` for your explored graph and call `check_obligations_graph(...)`.
+- **Dense-time DBM SCG** (`timed` feature):
+  ```rust
+  let (timed, deg) = model.to_timed_skeleton();
+  let scg = unipn::analysis::tpn::state_class_graph(
+      &timed.net,
+      timed.initial,
+      unipn::analysis::tpn::TpnSemantics::default(),
+      &unipn::AnalysisConfig::default(),
+  )?;
+  ```
+
+## 4. Implementing Custom `ExternalCodec` and `PnBackend` Adapters
+
+1. **`ExternalCodec`**:
+   - Return a stable lowercase `format_id()`.
+   - Declare `native_profiles()`.
+   - On `import(&str)`, reject empty/duplicate external IDs (unless the format explicitly separates place and transition namespaces) and weight-`0` non-reset arcs with `CodecError::ParseError`, returning `(UniversalModel, IdMap, DegradationReport)`.
+   - On `export(&UniversalModel)`, validate timing intervals/distributions (returning `CodecError::InvalidModel` on invalid specs) and record all unsupported features via `DegradationReport`.
+2. **`PnBackend`**:
+   - Declare `backend_id()` and `supported_profiles()`.
+   - In `verify(&UniversalModel, &QuerySpec)`, never return `Satisfied` on non-exact abstractions where soundness requires exactness or over-/under-approximation parity.
+   - Populate `BackendTraceStep::external_id` so callers can call `result.resolve_witness_ids(&id_map)`.
+
+## 5. Repository Layout
+
+```text
+src/
+  lib.rs          # Crate docs and re-exports
+  net/            # Layer 0 generic graph, arcs, incidence, firing, roles, labels
+  universal/      # Profile lattice, expr/interval, forgetful functors, codecs, backends
+    formats/      # Zero-dep XML parser + PNML, Tina, LoLA, Romeo, TAPAAL, ORIS
+  analysis/       # POR, invariants, labels, obligations, refinement, temporal, tpn
+tests/            # Net-agnostic integration tests
+doc/
+  architecture.md # Design and soundness model
+  developer.md    # Contributor and integrator guide
+```
+
+## 6. Feature Flags and Contributor Verification
+
+- `default = ["timed"]`: enables `analysis::tpn` DBM state-class reachability.
+- `--no-default-features`: compiles discrete-only core, codecs, and analyses.
+- Pure-English policy: all source files, comments, rustdocs, docs, tests, commits, and PR bodies must stay in English (no CJK characters).
+- Zero extra runtime dependencies: keep `[dependencies]` strictly limited to `serde`.
+
+Run before opening a PR:
+
+```bash
+cargo test
+cargo test --no-default-features
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+```

@@ -6,7 +6,7 @@
 //! policies ([`ClockPolicy`]), core bindings, urgency, and arc age intervals
 //! ([`ArcTiming`]).
 //!
-//! Integer endpoints follow [`crate::tpn::Interval`]. When a continuous
+//! Integer endpoints follow [`Interval`]. When a continuous
 //! distribution has fractional finite endpoints (`Deterministic` or `Uniform`),
 //! [`Distribution::support_enclosure`] returns the sound outer integer hull
 //! tagged with [`ApproximationKind::OverApprox`].
@@ -15,8 +15,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::timed::{INF, TimeInterval};
-use crate::tpn::{Interval, UpperBound};
+use super::interval::{Interval, UpperBound};
 
 use super::profile::ApproximationKind;
 
@@ -35,7 +34,7 @@ pub enum ClockPolicy {
     Resampling,
 }
 
-/// Validation failure returned by [`Distribution`] and [`time_interval_to_interval`].
+/// Validation failure returned by [`Distribution`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DistributionError {
     /// A floating-point parameter was `NaN` or infinite.
@@ -304,22 +303,5 @@ impl ArcTiming {
         Self {
             age_interval: Some(interval),
         }
-    }
-}
-
-/// Convert a discrete PTPN [`TimeInterval`] into a dense-time [`Interval`],
-/// preserving its integer-domain open-endpoint folding semantics.
-pub fn time_interval_to_interval(ti: TimeInterval) -> Result<Interval, DistributionError> {
-    if ti.earliest < 0 || ti.earliest == INF || (ti.latest != INF && ti.latest < ti.earliest) {
-        return Err(DistributionError::InvalidBounds);
-    }
-    if !ti.is_valid() {
-        return Err(DistributionError::InvalidBounds);
-    }
-    let lo = ti.effective_earliest() as u64;
-    if ti.latest == INF {
-        Ok(Interval::unbounded(lo))
-    } else {
-        Ok(Interval::closed(lo, ti.effective_latest() as u64))
     }
 }

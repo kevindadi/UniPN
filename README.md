@@ -1,65 +1,61 @@
 # UniPN
 
-Unified generic Petri-net representation and formal verification core shared across `ConcIR` (`HlnNet` / `CvnNet`) and `SPN` (`PtNet`), with zero non-`serde` runtime dependencies.
+UniPN is a **pure intermediate-layer Petri-net library** written in Rust with `serde` as its only runtime dependency.
 
-## Architecture
+It intentionally implements **no tool-specific Petri-net frontends** (no dedicated P/T, CVN, HLN, PTPN, TPN, or labeled wrapper crates). Instead, every Petri-net family is represented as a composable profile slice over one model (`UniversalModel`), connected to external tools via explicit forgetful functors, zero-dependency format codecs, and pluggable solver backend traits.
 
-```mermaid
-flowchart TD
-    CORE["Net Core: Net(PK, TK, AK), Marking, State, ArcDir::Broadcast, PlaceRole, TransitionRole"]
-    PT["pt::PtNet (MIR P/T Net from SPN)"]
-    HLN["hln::HlnNet (Colored Threads and Symmetry Canonicalization)"]
-    CVN["cvn::CvnNet (ConcIR Verification Net)"]
-    TIMED["timed::TimedNet and tpn::TpnNet (DBM Clock Zones)"]
-    LAB["labeled::LabeledNet(PL, TL)"]
+## Features
 
-    CORE --> PT
-    CORE --> HLN
-    CORE --> CVN
-    CORE --> TIMED
-    CORE --> LAB
+- **Single intermediate representation** (`universal::UniversalModel` over `net::Net`): ordinary P/T, extended arcs (`Read`, `Inhibitor`, `Reset`, `Broadcast`), labels/roles, static priorities, dense-time intervals, arc age intervals, stochastic delay distributions, token color sorts, and data guards/updates.
+- **Explicit degradation ledger** (`DegradationReport`, `ApproximationKind`): every lossy projection or format export records what changed and its soundness polarity (`Exact`, `Extension`, `OverApprox`, `UnderApprox`, `Incomplete`).
+- **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML.
+- **Pluggable verification backends** (`PnBackend` + `BuiltinLpnBackend`) with witness ID resolution back to caller provenance.
+- **Net-agnostic analysis engines** (`analysis`): reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, and optional dense-time DBM state-class graphs (`timed` feature).
 
-    subgraph ANA["Shared Analysis and Reduction Engines (src/analysis/)"]
-        POR["por: Ample-Set Partial-Order Reduction (C0-C3)"]
-        TEMP["temporal: CTL, Fair-LTL, Non-Vacuity, NL Explain"]
-        OBL["obligations: BugKind Suite and WeakOrderingHazard"]
-        REF["refinement: Branch-Pruning Stuttering Simulation"]
-        INV["invariants: Farkas P/T-Semiflows"]
-    end
-
-    XFER["unipn-transfer: ConcIR AST to CvnNet + Degradation Report"]
-
-    PT --> ANA
-    HLN --> ANA
-    CVN --> ANA
-    XFER --> CVN
-```
-
-## Crates & Net Frontends
-
-| Crate / Module | Purpose | Key Types |
-| --- | --- | --- |
-| `unipn` (`src/net/`) | Shared net model, indexed firing, `Broadcast` arcs, roles | `Net`, `Marking`, `PlaceClass`, `PlaceRole`, `TransitionRole` |
-| `src/hln/` | Colored thread/control tokens, symmetry canonicalization | `HlnNet`, `HlnState`, `ControlToken` |
-| `src/pt/` | Plain Place/Transition MIR nets consumed by `SPN` | `PtNet`, `PtBuilder`, `TransitionType` |
-| `src/cvn/` | Variable-store Verification Nets for `ConcIR` | `CvnNet`, `CvnBuilder` |
-| `src/timed/`, `src/tpn/` | Priority timed & Merlin-Farber dense-time DBM nets | `TimedNet`, `TpnNet` |
-| `src/analysis/` | Reachability, Ample-set POR, CTL/LTL, `BugKind`, refinement | `explore_por`, `obligations`, `temporal`, `refinement` |
-| `unipn-transfer` (`transfer/`) | ConcIR JSON to `CvnNet` converter + explicit degradation tracking | `cvn_from_concir_json`, `LoweringReport` |
-
-Optional timed/DBM state-class code can be disabled for discrete-only consumers:
+## Usage
 
 ```toml
-unipn = { version = "0.2", default-features = false }
+# Default (includes dense-time DBM state-class graph)
+unipn = { git = "https://github.com/kevindadi/UniPN" }
+
+# Discrete-only consumers
+unipn = { git = "https://github.com/kevindadi/UniPN", default-features = false }
 ```
 
-## Quick Start & Checks
+```rust
+use unipn::{
+    BuiltinLpnBackend, ExternalCodec, Interval, PnBackend, PnmlCodec, QuerySpec, TimingSpec,
+    UniversalBuilder,
+};
+
+let mut b = UniversalBuilder::new();
+let p0 = b.add_labeled_place("p0", "Ready", 1);
+let p1 = b.add_labeled_place("p1", "Done", 0);
+let t0 = b.add_timed_transition("t0", "step", TimingSpec::interval(Interval::closed(1, 3)));
+b.add_input(p0, t0, 1);
+b.add_output(t0, p1, 1);
+
+let model = b.build_model();
+let (pnml, _id_map, export_deg) = PnmlCodec.export(&model).unwrap();
+let result = BuiltinLpnBackend::default().verify(&model, &QuerySpec::DeadlockFreedom);
+assert!(!export_deg.is_exact()); // PNML explicitly records dropped TimingSpec
+let _ = (pnml, result);
+```
+
+## Documentation
+
+Only two focused documents are maintained in this repository:
+
+- [Architecture (`doc/architecture.md`)](doc/architecture.md) — 4-layer library structure, profile product lattice, forgetful functors, soundness matrix, and interoperability boundaries.
+- [Developer Guide (`doc/developer.md`)](doc/developer.md) — building `UniversalModel`, writing `ExternalCodec` / `PnBackend` adapters, calling analysis engines, feature flags, and verification commands.
+
+## Checks
 
 ```bash
-cargo test --workspace
+cargo test
 cargo test --no-default-features
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --manifest-path transfer/schema-sync/Cargo.toml
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
 ## License

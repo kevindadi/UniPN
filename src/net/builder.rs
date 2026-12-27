@@ -5,10 +5,10 @@
 //! aligned. That bookkeeping is identical for every frontend and lives here.
 //!
 //! A frontend does not wrap this type — it *is* this type, instantiated:
-//! [`PtBuilder`](crate::pt::PtBuilder) and [`CvnBuilder`](crate::cvn::CvnBuilder)
-//! are aliases that add their own methods (P/T weight accumulation, CVN
-//! variable declarations) in their own `impl` block. The `E` parameter mirrors
-//! [`State`]'s `extra`: whatever a frontend accumulates besides the marking.
+//! [`UniversalBuilder`](crate::universal::UniversalBuilder) is an alias that
+//! adds profile-specific helpers in its own `impl` block. The `E` parameter
+//! mirrors [`State`]'s `extra`: whatever a caller accumulates besides the
+//! marking.
 
 use crate::net::{ArcDir, Marking, Net, PlaceId, State, TransitionId};
 

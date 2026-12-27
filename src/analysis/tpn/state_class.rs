@@ -7,7 +7,7 @@
 //! (Part 5) share one data structure.
 
 use crate::net::{Marking, TransitionId};
-use crate::tpn::{Interval, UpperBound};
+use crate::universal::interval::{Interval, UpperBound};
 
 use super::dbm::{Bound, Dbm};
 

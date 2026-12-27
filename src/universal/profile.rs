@@ -4,7 +4,7 @@
 //! [`ProfileFlag`] bits inside [`UnipnProfile`]. When a model is lifted into
 //! [`UniversalModel`](super::UniversalModel) or projected down to a simpler
 //! formalism (for example via [`UniversalModel::forget_to_lpn`](super::UniversalModel::forget_to_lpn)
-//! or [`UniversalModel::to_labeled_net`](super::UniversalModel::to_labeled_net)),
+//! or [`UniversalModel::to_timed_skeleton`](super::UniversalModel::to_timed_skeleton)),
 //! every lost feature is recorded in a [`DegradationReport`] with an explicit
 //! [`ApproximationKind`] so downstream verifiers never mistake an
 //! approximation for an exact equivalence.
