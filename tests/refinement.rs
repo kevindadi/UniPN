@@ -247,3 +247,48 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     assert!(res.deadlocked_impl_states.is_empty());
     assert!(res.lock_divergences.is_empty());
 }
+
+#[test]
+fn branching_time_back_edge_u_next_lt_u_extracts_complete_witness() {
+    // Impl has a back-edge 2 -r-> 1 (u_next < u) into the late-choice state 1.
+    let impl_edges = [
+        (0, 1, Some("p"), 10),
+        (0, 2, Some("q"), 11),
+        (2, 1, Some("r"), 12),
+        (1, 3, Some("b"), 13),
+        (1, 4, Some("c"), 14),
+    ];
+    // Spec allows late choice after `p`, but forces early choice after `q -> r`.
+    let spec_edges = [
+        (0, 1, Some("p")),
+        (1, 2, Some("b")),
+        (1, 3, Some("c")),
+        (0, 4, Some("q")),
+        (4, 5, Some("r")),
+        (5, 6, Some("b")),
+        (0, 7, Some("q")),
+        (7, 8, Some("r")),
+        (8, 9, Some("c")),
+    ];
+
+    let res = check_stuttering_refinement(
+        5,
+        0,
+        &impl_edges,
+        10,
+        0,
+        &spec_edges,
+        |_| false,
+        |_| false,
+        |_| false,
+        false,
+    );
+    assert!(!res.simulated);
+    let w = res.simulation_witness.expect("expected branching witness");
+    assert_eq!(w.impl_state_path.len(), 4);
+    assert_eq!(w.impl_edge_tags.len(), 3);
+    assert_eq!(w.observable_trace.len(), 3);
+    assert_eq!(w.observable_trace[0], "q");
+    assert_eq!(w.observable_trace[1], "r");
+    assert!(matches!(w.failed_action, Some("b") | Some("c")));
+}

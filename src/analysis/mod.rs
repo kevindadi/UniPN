@@ -309,7 +309,9 @@ pub fn explore_ts<TS: TransitionSystem>(
     config: &AnalysisConfig,
 ) -> ReachabilityGraph<TS::State, TS::Action> {
     let mut explorer: Explorer<TS> = Explorer::new(config.max_states);
-    let (init_idx, _) = explorer.insert(initial).unwrap();
+    let Some((init_idx, _)) = explorer.insert(initial) else {
+        return explorer.finish();
+    };
     let mut pending = VecDeque::from([init_idx]);
 
     while let Some(idx) = match config.strategy {

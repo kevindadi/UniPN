@@ -50,24 +50,6 @@ impl KripkeGraph {
         }
     }
 
-    pub(super) fn reachable_from(&self, initial: usize) -> Vec<bool> {
-        let mut vis = vec![false; self.num_states];
-        if initial >= self.num_states {
-            return vis;
-        }
-        let mut q = VecDeque::from([initial]);
-        vis[initial] = true;
-        while let Some(u) = q.pop_front() {
-            for &v in &self.succ_unique[u] {
-                if !vis[v] {
-                    vis[v] = true;
-                    q.push_back(v);
-                }
-            }
-        }
-        vis
-    }
-
     /// Shortest path from `start` to any state with `target[s] == true`,
     /// staying strictly inside states with `allowed[s] == true` (except the
     /// target itself, which must satisfy `target[s]`).

@@ -229,3 +229,43 @@ fn token_bag_and_action_generic_transition_system() {
     );
     assert!(refl.simulated);
 }
+
+#[test]
+fn explore_ts_max_states_zero_does_not_panic() {
+    let mut b = UniversalBuilder::new();
+    let p = b.add_marked_place(
+        "p",
+        UniversalPlace::labeled("p").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
+        1,
+    );
+    let model = b.build_model();
+    let init = model.initial_count_marking().unwrap();
+    let graph = explore(
+        &model.net,
+        init.clone(),
+        &AnalysisConfig {
+            max_states: 0,
+            ..AnalysisConfig::default()
+        },
+    );
+    assert_eq!(graph.state_count(), 0);
+    assert_eq!(graph.edge_count(), 0);
+    assert!(graph.truncated);
+
+    let sys = BagSystem {
+        src: p,
+        dst: p,
+        tid: TransitionId(0),
+    };
+    let ts_graph = explore_ts(
+        &sys,
+        Marking::new(vec![TokenBag::singleton(1i64)]),
+        &AnalysisConfig {
+            max_states: 0,
+            ..AnalysisConfig::default()
+        },
+    );
+    assert_eq!(ts_graph.state_count(), 0);
+    assert_eq!(ts_graph.edge_count(), 0);
+    assert!(ts_graph.truncated);
+}
