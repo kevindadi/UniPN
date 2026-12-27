@@ -1,0 +1,115 @@
+#![no_main]
+
+use arbitrary::{Arbitrary, Unstructured};
+use libfuzzer_sys::fuzz_target;
+use unipn::analysis::invariants::{FarkasLimits, p_semiflows, t_semiflows};
+use unipn::analysis::tpn::{TpnSemantics, state_class_graph};
+use unipn::{
+    AnalysisConfig, ArcDir, CapacityPolicy, ExternalCodec, Interval, JsonCodec, TimingSpec,
+    UniversalArc, UniversalBuilder, UniversalPlace, UniversalTransition,
+};
+
+#[derive(Arbitrary, Debug)]
+struct FuzzArc {
+    place: u8,
+    transition: u8,
+    dir: u8,
+    bcast_to: u8,
+    weight: u8,
+}
+
+#[derive(Arbitrary, Debug)]
+struct FuzzNet {
+    n_places: u8,
+    n_transitions: u8,
+    tokens: Vec<u8>,
+    caps: Vec<Option<u8>>,
+    priorities: Vec<i8>,
+    arcs: Vec<FuzzArc>,
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut u = Unstructured::new(data);
+    let Ok(spec) = FuzzNet::arbitrary(&mut u) else {
+        return;
+    };
+    let np = (spec.n_places as usize % 6) + 1;
+    let nt = (spec.n_transitions as usize % 5) + 1;
+
+    let mut b = UniversalBuilder::new();
+    let mut places = Vec::with_capacity(np);
+    for i in 0..np {
+        let tok = spec.tokens.get(i).copied().unwrap_or(0) as usize % 4;
+        let cap = spec
+            .caps
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|c| (c as usize % 4) + 1);
+        let policy = if i % 2 == 0 {
+            CapacityPolicy::Reject
+        } else {
+            CapacityPolicy::Clamp
+        };
+        places.push(b.add_marked_place(
+            format!("p{i}"),
+            UniversalPlace::labeled(format!("P{i}")).with_capacity(cap, policy),
+            tok,
+        ));
+    }
+    let mut trs = Vec::with_capacity(nt);
+    for i in 0..nt {
+        let prio = spec.priorities.get(i).copied().unwrap_or(0) as i32;
+        let kind = UniversalTransition::labeled(format!("T{i}"))
+            .with_priority(prio)
+            .with_timing(TimingSpec::interval(Interval::closed(0, (i as u64) + 1)));
+        trs.push(b.add_transition(format!("t{i}"), kind));
+    }
+    for arc in spec.arcs.iter().take(12) {
+        let p = places[(arc.place as usize) % np];
+        let t = trs[(arc.transition as usize) % nt];
+        let dir = match arc.dir % 6 {
+            0 => ArcDir::Input,
+            1 => ArcDir::Output,
+            2 => ArcDir::Read,
+            3 => ArcDir::Inhibitor,
+            4 => ArcDir::Reset,
+            _ => ArcDir::Broadcast {
+                to: places[(arc.bcast_to as usize) % np],
+            },
+        };
+        let weight = if matches!(dir, ArcDir::Reset | ArcDir::Broadcast { .. }) {
+            1
+        } else {
+            (arc.weight as usize % 3) + 1
+        };
+        b.add_arc(p, t, dir, weight, UniversalArc::default());
+    }
+
+    let model = b.build_model();
+    assert!(model.validate().is_ok());
+
+    let _ = model.explore_lpn(&AnalysisConfig {
+        max_states: 256,
+        ..AnalysisConfig::default()
+    });
+    let limits = FarkasLimits { max_rows: 1024 };
+    let _ = p_semiflows(&model.net, limits);
+    let _ = t_semiflows(&model.net, limits);
+
+    let (timed, _deg) = model.to_timed_skeleton();
+    let _ = state_class_graph(
+        &timed.net,
+        timed.initial,
+        TpnSemantics::default(),
+        &AnalysisConfig {
+            max_states: 128,
+            ..AnalysisConfig::default()
+        },
+    );
+
+    if let Ok((json, _, _)) = JsonCodec.export(&model) {
+        let (round, _, _) = JsonCodec.import(&json).expect("exported model must re-import");
+        assert_eq!(round, model);
+    }
+});
