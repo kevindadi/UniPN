@@ -7,10 +7,10 @@
 //! strip higher-profile constraints explicitly and record each loss in the
 //! returned report.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cvn::{CvnArcKind, CvnNet, CvnState};
-use crate::hln::{HlnArcKind, HlnNet, HlnResource, HlnState, HlnVal};
+use crate::hln::{HlnArcKind, HlnNet, HlnResource, HlnState, HlnVal, RwState};
 use crate::labeled::{LabeledNet, Tag};
 use crate::net::{Arc, ArcDir, Marking, Net, Place, PlaceCapacity, PlaceClass, Transition};
 use crate::pt::PtNet;
@@ -218,22 +218,38 @@ impl TryFrom<(&TimedNet, TimedState)> for UniversalModel {
 }
 
 fn hln_var_name_map(net: &HlnNet) -> BTreeMap<usize, String> {
-    let mut map = BTreeMap::new();
+    let mut by_name: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for place in &net.places {
         if let PlaceClass::Resource(
             HlnResource::Var { id, name } | HlnResource::Atomic { id, name },
         ) = &place.kind
         {
-            map.insert(*id, name.clone());
+            by_name.entry(name.clone()).or_default().insert(*id);
+        }
+    }
+    let mut map = BTreeMap::new();
+    for (name, ids) in by_name {
+        if ids.len() > 1 {
+            for id in ids {
+                map.insert(id, format!("{name}#{id}"));
+            }
+        } else if let Some(id) = ids.into_iter().next() {
+            map.insert(id, name);
         }
     }
     map
 }
 
 fn resolve_var_name(map: &BTreeMap<usize, String>, id: usize) -> String {
-    map.get(&id)
-        .cloned()
-        .unwrap_or_else(|| format!("var_{id}"))
+    if let Some(name) = map.get(&id) {
+        return name.clone();
+    }
+    let candidate = format!("var_{id}");
+    if map.values().any(|v| v == &candidate) {
+        format!("var#{id}")
+    } else {
+        candidate
+    }
 }
 
 impl From<&CvnNet> for UniversalNet {
@@ -368,6 +384,22 @@ impl From<&HlnNet> for UniversalNet {
                 if let Some(res_name) = &t.kind.resource_name {
                     kind.metadata
                         .insert("hln.resource_name".to_string(), res_name.clone());
+                }
+                if let Some(func_id) = t.kind.func_id {
+                    kind.metadata
+                        .insert("hln.func_id".to_string(), func_id.to_string());
+                }
+                if let Some(sid_idx) = t.kind.sid_idx {
+                    kind.metadata
+                        .insert("hln.sid_idx".to_string(), sid_idx.to_string());
+                }
+                if let Some(resource_id) = t.kind.resource_id {
+                    kind.metadata
+                        .insert("hln.resource_id".to_string(), resource_id.to_string());
+                }
+                if let Some(condvar_id) = t.kind.condvar_id {
+                    kind.metadata
+                        .insert("hln.condvar_id".to_string(), condvar_id.to_string());
                 }
                 Transition::new(t.id, t.name.clone(), kind)
             })
@@ -603,6 +635,38 @@ impl UniversalModel {
             domains: BTreeMap::new(),
             initial_tokens: initial.control_tokens,
         };
+        let mut degradations = DegradationReport::new();
+        let mut omitted = Vec::new();
+        if initial.mutexes.values().any(Option::is_some) {
+            omitted.push("owned mutexes");
+        }
+        if initial.rwlocks.values().any(|s| *s != RwState::Free) {
+            omitted.push("non-free rwlocks");
+        }
+        if initial.semaphores.values().any(|&p| p < 0) {
+            omitted.push("negative semaphore counts");
+        }
+        if initial.channels.values().any(|q| !q.is_empty()) {
+            omitted.push("queued channel messages");
+        }
+        if !initial.scopes.is_empty() {
+            omitted.push("active scopes");
+        }
+        if !initial.finished.is_empty() {
+            omitted.push("finished thread set");
+        }
+        if !omitted.is_empty() {
+            degradations.record(
+                "from_hln",
+                Some(ProfileFlag::Color),
+                ApproximationKind::Incomplete,
+                format!(
+                    "non-initial HLN runtime state omitted when lifting to UniversalModel: {}",
+                    omitted.join(", ")
+                ),
+            );
+        }
+
         let mut profiles = Self::infer_profile_with_store(&universal, &data_store);
         profiles.insert(ProfileFlag::Labeled);
         Self {
@@ -610,7 +674,7 @@ impl UniversalModel {
             initial: initial.marking,
             profiles,
             data_store,
-            degradations: DegradationReport::new(),
+            degradations,
         }
     }
 
@@ -633,13 +697,20 @@ impl UniversalModel {
             }
         }
 
-        let needs_arc_rewrite = out
+        let has_arc_data = out
             .net
             .arcs()
             .iter()
             .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_data));
-        if needs_arc_rewrite {
+        let needs_arc_rewrite = out
+            .net
+            .arcs()
+            .iter()
+            .any(|arc| arc.kind.data.as_ref().is_some_and(|d| d.has_data() || d.is_empty()));
+        if has_arc_data {
             had_data = true;
+        }
+        if needs_arc_rewrite {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
                 if let Some(spec) = &mut arc.kind.data {
@@ -688,13 +759,20 @@ impl UniversalModel {
             }
         }
 
-        let needs_arc_rewrite = out
+        let has_arc_color = out
             .net
             .arcs()
             .iter()
             .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_color));
-        if needs_arc_rewrite {
+        let needs_arc_rewrite = out
+            .net
+            .arcs()
+            .iter()
+            .any(|arc| arc.kind.data.as_ref().is_some_and(|d| d.has_color() || d.is_empty()));
+        if has_arc_color {
             had_color = true;
+        }
+        if needs_arc_rewrite {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
                 if let Some(spec) = &mut arc.kind.data {

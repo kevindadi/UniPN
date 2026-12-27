@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use unipn::net::ArcDir;
 use unipn::{
-    ArcDataSpec, ArcTiming, BoolExpr, CapacityPolicy, ClockPolicy, CmpOp, ColorSort, ControlSub,
-    ControlToken, CvnBuilder, CvnTransition, DataStoreSpec, Distribution, Expr, HlnArcKind,
-    HlnBuilder, HlnTransition, HlnTransitionKind, HlnVal, Interval, Op, PlaceClass, PlaceKind,
-    ProfileFlag, ResourceType, TimingSpec, TransitionDataSpec, TransitionKind, TransitionRole,
-    UnipnProfile, UniversalBuilder, UniversalModel, UniversalNet, Val,
+    ApproximationKind, ArcDataSpec, ArcTiming, BoolExpr, CapacityPolicy, ClockPolicy, CmpOp,
+    ColorSort, ControlSub, ControlToken, CvnBuilder, CvnTransition, DataStoreSpec, Distribution,
+    Expr, HlnArcKind, HlnBuilder, HlnTransition, HlnTransitionKind, HlnVal, Interval, Op,
+    PlaceClass, PlaceKind, ProfileFlag, ResourceType, TimingSpec, TransitionDataSpec,
+    TransitionKind, TransitionRole, UnipnProfile, UniversalBuilder, UniversalModel, UniversalNet,
+    Val,
 };
 
 fn sample_token(tid: u32, entry_func: usize) -> ControlToken {
@@ -390,4 +391,87 @@ fn full_product_lattice_model_serde_json_round_trip() {
     let json = serde_json::to_string_pretty(&model).unwrap();
     let decoded: UniversalModel = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, model);
+}
+
+#[test]
+fn hln_var_name_collision_and_mid_execution_state_degradation() {
+    let mut hb = HlnBuilder::new();
+    let _v1 = hb.add_var(1, "x", HlnVal::int(10));
+    let _v2 = hb.add_var(2, "x", HlnVal::int(20));
+    let _v4 = hb.add_var(4, "var_3", HlnVal::int(40));
+    let _ch = hb.add_channel(5, "ch", 2);
+    let _mtx = hb.add_mutex(1, "mtx");
+
+    let mut t_meta = HlnTransition::new(HlnTransitionKind::CondvarWaitEnter);
+    t_meta.func_id = Some(3);
+    t_meta.sid_idx = Some(7);
+    t_meta.resource_id = Some(1);
+    t_meta.condvar_id = Some(9);
+    let t0 = hb.add_transition("t0", t_meta);
+
+    let (hln, mut state) = hb.build();
+    state.vars.insert(3, HlnVal::int(30));
+
+    let clean = UniversalModel::from_hln(&hln, state.clone());
+    assert!(clean.degradations.is_exact());
+    assert_eq!(clean.data_store.init_vars.len(), 4);
+    assert_eq!(clean.data_store.init_vars.get("x#1"), Some(&HlnVal::int(10)));
+    assert_eq!(clean.data_store.init_vars.get("x#2"), Some(&HlnVal::int(20)));
+    assert_eq!(clean.data_store.init_vars.get("var_3"), Some(&HlnVal::int(40)));
+    assert_eq!(clean.data_store.init_vars.get("var#3"), Some(&HlnVal::int(30)));
+
+    let meta = &clean.net.transition(t0).unwrap().kind.metadata;
+    assert_eq!(meta.get("hln.func_id").map(String::as_str), Some("3"));
+    assert_eq!(meta.get("hln.sid_idx").map(String::as_str), Some("7"));
+    assert_eq!(meta.get("hln.resource_id").map(String::as_str), Some("1"));
+    assert_eq!(meta.get("hln.condvar_id").map(String::as_str), Some("9"));
+
+    // Mid-execution runtime state must report Incomplete degradation.
+    state.mutexes.insert(1, Some(0));
+    state.channels.entry(5).or_default().push_back(HlnVal::int(99));
+    let mid = UniversalModel::from_hln(&hln, state);
+    assert_eq!(mid.degradations.overall_kind(), ApproximationKind::Incomplete);
+    assert_eq!(mid.degradations.entries[0].pass, "from_hln");
+    assert!(mid.degradations.entries[0].detail.contains("owned mutexes"));
+    assert!(
+        mid.degradations.entries[0]
+            .detail
+            .contains("queued channel messages")
+    );
+}
+
+#[test]
+fn empty_arc_data_spec_tidied_without_spurious_degradation_and_sort_validation() {
+    let mut builder = UniversalBuilder::new();
+    let p0 = builder.add_labeled_place("p0", "P0", 1);
+    let t0 = builder.add_labeled_transition("t0", "step");
+    builder.add_arc(
+        p0,
+        t0,
+        ArcDir::Input,
+        1,
+        unipn::UniversalArc::default().with_data(ArcDataSpec::default()),
+    );
+
+    let model = builder.build_model();
+    assert!(!model.profiles.contains(ProfileFlag::Data));
+    assert!(!model.profiles.contains(ProfileFlag::Color));
+
+    let (no_data, r_data) = model.forget_data();
+    assert!(r_data.is_exact());
+    assert!(no_data.net.arcs().iter().all(|a| a.kind.data.is_none()));
+
+    let (no_color, r_color) = model.forget_color();
+    assert!(r_color.is_exact());
+    assert!(no_color.net.arcs().iter().all(|a| a.kind.data.is_none()));
+
+    assert!(!ColorSort::Int { domain: Some((5, 2)) }.is_valid());
+    assert!(!ColorSort::Enum(vec![]).is_valid());
+    assert!(ColorSort::Int { domain: Some((0, 5)) }.is_valid());
+
+    let mut store = DataStoreSpec::new();
+    store.domains.insert("ok".to_string(), (0, 10));
+    assert!(store.has_valid_domains());
+    store.domains.insert("bad".to_string(), (10, 0));
+    assert!(!store.has_valid_domains());
 }

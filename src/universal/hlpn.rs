@@ -42,6 +42,17 @@ impl ColorSort {
     pub const fn is_colored(&self) -> bool {
         !matches!(self, Self::Dot)
     }
+
+    /// Whether domain/enumeration bounds on this color sort are valid.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Int {
+                domain: Some((lo, hi)),
+            } => lo <= hi,
+            Self::Enum(variants) => !variants.is_empty(),
+            _ => true,
+        }
+    }
 }
 
 /// Per-arc data and color inscription attached to a [`UniversalArc`](super::UniversalArc).
@@ -209,5 +220,10 @@ impl DataStoreSpec {
     /// Whether all fields are empty.
     pub fn is_empty(&self) -> bool {
         !self.has_data() && !self.has_colored_tokens()
+    }
+
+    /// Whether every declared integer domain satisfies `lo <= hi`.
+    pub fn has_valid_domains(&self) -> bool {
+        self.domains.values().all(|(lo, hi)| lo <= hi)
     }
 }
