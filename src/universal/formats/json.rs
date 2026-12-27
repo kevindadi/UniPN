@@ -1,4 +1,4 @@
-//! Versioned lossless `unipn-model/1` JSON codec (enabled by feature `json`).
+//! Versioned lossless `unipn-model/2` JSON codec (enabled by feature `json`).
 
 use std::collections::BTreeSet;
 
@@ -6,7 +6,7 @@ use super::super::codec::{CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, 
 use super::super::lpn::UniversalModel;
 use super::super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
-/// Lossless JSON codec serializing [`UnipnJsonEnvelope`] (`unipn-model/1`).
+/// Lossless JSON codec serializing [`UnipnJsonEnvelope`] (`unipn-model/2`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonCodec;
 

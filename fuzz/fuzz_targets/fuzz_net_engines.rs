@@ -106,15 +106,17 @@ fuzz_target!(|data: &[u8]| {
     let _ = t_semiflows(&model.net, limits);
 
     let (timed, _deg) = model.to_timed_skeleton();
-    let _ = state_class_graph(
-        &timed.net,
-        timed.initial,
-        TpnSemantics::default(),
-        &AnalysisConfig {
-            max_states: 128,
-            ..AnalysisConfig::default()
-        },
-    );
+    if let Some(m0) = timed.initial_count_marking() {
+        let _ = state_class_graph(
+            &timed.net,
+            m0,
+            TpnSemantics::default(),
+            &AnalysisConfig {
+                max_states: 128,
+                ..AnalysisConfig::default()
+            },
+        );
+    }
 
     if let Ok((json, _, _)) = JsonCodec.export(&model) {
         let (round, _, _) = JsonCodec.import(&json).expect("exported model must re-import");
