@@ -55,6 +55,8 @@ Only two focused documents are maintained in this repository:
 
 ## Checks
 
+Run unit, integration, and `proptest` differential suites locally:
+
 ```bash
 cargo test
 cargo test --no-default-features
@@ -63,6 +65,8 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo clippy --all-targets --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
+
+Coverage-guided `cargo-fuzz` targets (`fuzz_xml`, `fuzz_codecs`, `fuzz_net_engines`) live under `fuzz/` and run in Linux CI (`.github/workflows/ci.yml`).
 
 ## License
 
