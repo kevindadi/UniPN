@@ -271,6 +271,17 @@ impl TimingSpec {
         self
     }
 
+    /// Validate the firing interval and optional stochastic distribution.
+    pub fn validate(&self) -> Result<(), DistributionError> {
+        if !self.interval.is_valid() {
+            return Err(DistributionError::InvalidBounds);
+        }
+        if let Some(distribution) = &self.distribution {
+            distribution.validate()?;
+        }
+        Ok(())
+    }
+
     /// Attach or replace the stochastic firing distribution without altering
     /// `interval`.
     pub fn with_distribution(mut self, distribution: Distribution) -> Self {
@@ -299,10 +310,7 @@ impl ArcTiming {
 /// Convert a discrete PTPN [`TimeInterval`] into a dense-time [`Interval`],
 /// preserving its integer-domain open-endpoint folding semantics.
 pub fn time_interval_to_interval(ti: TimeInterval) -> Result<Interval, DistributionError> {
-    if ti.earliest < 0 || (ti.latest != INF && ti.latest < ti.earliest) {
-        return Err(DistributionError::InvalidBounds);
-    }
-    if ti.left_open && ti.earliest == INF {
+    if ti.earliest < 0 || ti.earliest == INF || (ti.latest != INF && ti.latest < ti.earliest) {
         return Err(DistributionError::InvalidBounds);
     }
     if !ti.is_valid() {

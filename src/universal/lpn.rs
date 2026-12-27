@@ -210,8 +210,14 @@ impl UniversalTransition {
         self
     }
 
-    /// Set the transition's GTSPN [`TimingSpec`].
+    /// Set the transition's GTSPN [`TimingSpec`], synchronizing `priority`
+    /// from [`Distribution::Immediate`] when `self.priority` is still `0`.
     pub fn with_timing(mut self, timing: TimingSpec) -> Self {
+        if self.priority == 0
+            && let Some(Distribution::Immediate { priority, .. }) = timing.distribution
+        {
+            self.priority = priority;
+        }
         self.timing = Some(timing);
         self
     }

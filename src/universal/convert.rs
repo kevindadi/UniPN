@@ -12,7 +12,9 @@ use crate::pt::PtNet;
 use crate::timed::{TimedNet, TimedState};
 use crate::tpn::{Interval, TpnNet, TpnTransition};
 
-use super::gtspn::{ClockPolicy, DistributionError, TimingSpec, time_interval_to_interval};
+use super::gtspn::{
+    ClockPolicy, Distribution, DistributionError, TimingSpec, time_interval_to_interval,
+};
 use super::lpn::{
     CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalModel, UniversalNet,
     UniversalPlace, UniversalTransition,
@@ -177,6 +179,49 @@ impl<PL: ToString, TL: ToString> From<(&TpnNet<PL, TL>, Marking)> for UniversalM
     }
 }
 
+impl TryFrom<&TimedNet> for UniversalNet {
+    type Error = DistributionError;
+
+    fn try_from(net: &TimedNet) -> Result<Self, Self::Error> {
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                let kind = UniversalPlace::new()
+                    .with_capacity(p.kind.capacity, CapacityPolicy::Clamp)
+                    .with_saturate(p.kind.saturate);
+                Place::new(p.id, p.name.clone(), kind)
+            })
+            .collect();
+        let mut transitions = Vec::with_capacity(net.transitions.len());
+        for t in &net.transitions {
+            let interval = time_interval_to_interval(t.kind.interval)?;
+            let policy = if t.kind.suspendable {
+                ClockPolicy::AgeMemory
+            } else {
+                ClockPolicy::EnablingMemory
+            };
+            let timing = TimingSpec::interval(interval)
+                .with_core(Some(t.kind.core))
+                .with_policy(policy);
+            let kind = UniversalTransition::new()
+                .with_priority(t.kind.priority)
+                .with_timing(timing);
+            transitions.push(Transition::new(t.id, t.name.clone(), kind));
+        }
+        let arcs = lift_arcs(net);
+        Ok(Self::from_parts(places, transitions, arcs))
+    }
+}
+
+impl TryFrom<(&TimedNet, TimedState)> for UniversalModel {
+    type Error = DistributionError;
+
+    fn try_from((net, initial): (&TimedNet, TimedState)) -> Result<Self, Self::Error> {
+        Self::try_from_timed(net, initial)
+    }
+}
+
 impl UniversalModel {
     /// Losslessly lift an unlabeled P/T net (`Net<(), (), ()>`) into a
     /// [`UniversalModel`].
@@ -223,34 +268,7 @@ impl UniversalModel {
     /// preserving place capacities with [`CapacityPolicy::Clamp`], saturation
     /// flags, priorities, core bindings, and stopwatch (`AgeMemory`) policies.
     pub fn try_from_timed(net: &TimedNet, initial: TimedState) -> Result<Self, DistributionError> {
-        let places = net
-            .places
-            .iter()
-            .map(|p| {
-                let kind = UniversalPlace::new()
-                    .with_capacity(p.kind.capacity, CapacityPolicy::Clamp)
-                    .with_saturate(p.kind.saturate);
-                Place::new(p.id, p.name.clone(), kind)
-            })
-            .collect();
-        let mut transitions = Vec::with_capacity(net.transitions.len());
-        for t in &net.transitions {
-            let interval = time_interval_to_interval(t.kind.interval)?;
-            let policy = if t.kind.suspendable {
-                ClockPolicy::AgeMemory
-            } else {
-                ClockPolicy::EnablingMemory
-            };
-            let timing = TimingSpec::interval(interval)
-                .with_core(Some(t.kind.core))
-                .with_policy(policy);
-            let kind = UniversalTransition::new()
-                .with_priority(t.kind.priority)
-                .with_timing(timing);
-            transitions.push(Transition::new(t.id, t.name.clone(), kind));
-        }
-        let arcs = lift_arcs(net);
-        let universal = UniversalNet::from_parts(places, transitions, arcs);
+        let universal = UniversalNet::try_from(net)?;
         let mut profiles = Self::infer_profile(&universal);
         profiles.insert(ProfileFlag::Time);
         Ok(Self::with_profiles(universal, initial.marking, profiles))
@@ -259,25 +277,52 @@ impl UniversalModel {
     /// Strip stochastic firing distributions while keeping timing intervals,
     /// returning the relaxed model and the degradation entries introduced by
     /// this step.
+    ///
+    /// If any dropped distribution or its enclosing timing interval is invalid,
+    /// the recorded degradation is [`ApproximationKind::Incomplete`]. Non-zero
+    /// priorities embedded in [`Distribution::Immediate`] are preserved on the
+    /// transition when `transition.kind.priority` is still `0`.
     pub fn forget_stochastic(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
         let mut had_distribution = false;
+        let mut has_invalid = false;
         for transition in &mut out.net.transitions {
             if let Some(timing) = &mut transition.kind.timing
-                && timing.distribution.take().is_some()
+                && let Some(dist) = timing.distribution.take()
             {
                 had_distribution = true;
+                if dist.validate().is_err() || !timing.interval.is_valid() {
+                    has_invalid = true;
+                }
+                if let Distribution::Immediate { priority, .. } = dist
+                    && priority != 0
+                    && transition.kind.priority == 0
+                {
+                    transition.kind.priority = priority;
+                    out.profiles.insert(ProfileFlag::Priority);
+                }
             }
         }
         if out.profiles.contains(ProfileFlag::Stochastic) || had_distribution {
             out.profiles.remove(ProfileFlag::Stochastic);
+            let (kind, detail) = if has_invalid {
+                (
+                    ApproximationKind::Incomplete,
+                    "invalid stochastic firing distribution or timing interval dropped while keeping timing intervals",
+                )
+            } else {
+                (
+                    ApproximationKind::OverApprox,
+                    "stochastic firing distributions dropped while keeping timing intervals",
+                )
+            };
             step_report.record(
                 "forget_stochastic",
                 Some(ProfileFlag::Stochastic),
-                ApproximationKind::OverApprox,
-                "stochastic firing distributions dropped while keeping timing intervals",
+                kind,
+                detail,
             );
         }
 
@@ -308,6 +353,12 @@ impl UniversalModel {
         }
 
         let had_arc_timing = out.net.arcs().iter().any(|arc| arc.kind.timing.is_some());
+        let had_age_interval = out.net.arcs().iter().any(|arc| {
+            arc.kind
+                .timing
+                .as_ref()
+                .is_some_and(|at| at.age_interval.is_some())
+        });
         if had_arc_timing {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
@@ -315,7 +366,7 @@ impl UniversalModel {
             }
             out.net = UniversalNet::from_parts(places, transitions, arcs);
         }
-        if out.profiles.contains(ProfileFlag::ArcTime) || had_arc_timing {
+        if out.profiles.contains(ProfileFlag::ArcTime) || had_age_interval {
             out.profiles.remove(ProfileFlag::ArcTime);
             step_report.record(
                 "forget_timing",
@@ -385,11 +436,12 @@ impl UniversalModel {
         report.extend(prio_step);
 
         let has_arc_time = plain_model.profiles.contains(ProfileFlag::ArcTime)
-            || plain_model
-                .net
-                .arcs()
-                .iter()
-                .any(|arc| arc.kind.timing.is_some());
+            || plain_model.net.arcs().iter().any(|arc| {
+                arc.kind
+                    .timing
+                    .as_ref()
+                    .is_some_and(|at| at.age_interval.is_some())
+            });
         if has_arc_time {
             report.record(
                 "to_tpn_net",
@@ -481,16 +533,31 @@ impl UniversalModel {
         )
     }
 
-    /// Drop static transition preemption priorities, returning the relaxed
-    /// model and the degradation entries introduced by this step.
+    /// Drop static transition preemption priorities (including priorities
+    /// embedded in [`Distribution::Immediate`]), returning the relaxed model
+    /// and the degradation entries introduced by this step.
     pub fn forget_priorities(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
-        let has_nonzero_priority = out.net.transitions.iter().any(|t| t.kind.priority != 0);
+        let has_nonzero_priority = out.net.transitions.iter().any(|t| {
+            t.kind.priority != 0
+                || t.kind.timing.as_ref().is_some_and(|ts| {
+                    matches!(
+                        ts.distribution,
+                        Some(Distribution::Immediate { priority, .. }) if priority != 0
+                    )
+                })
+        });
         if out.profiles.contains(ProfileFlag::Priority) || has_nonzero_priority {
             for transition in &mut out.net.transitions {
                 transition.kind.priority = 0;
+                if let Some(timing) = &mut transition.kind.timing
+                    && let Some(Distribution::Immediate { priority, .. }) =
+                        &mut timing.distribution
+                {
+                    *priority = 0;
+                }
             }
             out.profiles.remove(ProfileFlag::Priority);
             step_report.record(

@@ -455,3 +455,150 @@ fn gtspn_model_serde_json_round_trip() {
     let decoded: UniversalModel = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, model);
 }
+
+#[test]
+fn immediate_priority_sync_and_forget_priorities_clears_embedded_priority() {
+    let mut builder = UniversalBuilder::new();
+    let p0 = builder.add_labeled_place("p0", "Ready", 1);
+    let p1 = builder.add_labeled_place("p1", "Done", 0);
+    let (timing, _) = TimingSpec::from_distribution(Distribution::Immediate {
+        weight: 2.0,
+        priority: 8,
+    })
+    .unwrap();
+    let t0 = builder.add_timed_transition("t0", "imm", timing);
+    builder.add_input(p0, t0, 1);
+    builder.add_output(t0, p1, 1);
+
+    let model = builder.build_model();
+    assert_eq!(model.net.transition(t0).unwrap().kind.priority, 8);
+    assert!(model.profiles.has_priority());
+
+    let (no_stoch, r_stoch) = model.forget_stochastic();
+    assert_eq!(no_stoch.net.transition(t0).unwrap().kind.priority, 8);
+    assert!(no_stoch.profiles.has_priority());
+    assert_eq!(
+        no_stoch.net.transition(t0).unwrap().kind.timing.as_ref().unwrap().distribution,
+        None
+    );
+    assert_eq!(r_stoch.overall_kind(), ApproximationKind::OverApprox);
+
+    let (no_prio, r_prio) = model.forget_priorities();
+    assert_eq!(no_prio.net.transition(t0).unwrap().kind.priority, 0);
+    assert!(!no_prio.profiles.has_priority());
+    assert_eq!(
+        no_prio.net.transition(t0).unwrap().kind.timing.as_ref().unwrap().distribution,
+        Some(Distribution::Immediate {
+            weight: 2.0,
+            priority: 0
+        })
+    );
+    assert_eq!(r_prio.overall_kind(), ApproximationKind::OverApprox);
+
+    // Direct struct mutation bypassing builder: forget_stochastic preserves embedded priority.
+    let mut bypassed = model.clone();
+    bypassed.net.transitions[t0.index()].kind.priority = 0;
+    bypassed.profiles.remove(ProfileFlag::Priority);
+    bypassed.net.transitions[t0.index()]
+        .kind
+        .timing
+        .as_mut()
+        .unwrap()
+        .distribution = Some(Distribution::Immediate {
+        weight: 1.0,
+        priority: 6,
+    });
+    let (preserved, _) = bypassed.forget_stochastic();
+    assert_eq!(preserved.net.transition(t0).unwrap().kind.priority, 6);
+    assert!(preserved.profiles.has_priority());
+}
+
+#[test]
+fn invalid_distribution_or_interval_degrades_as_incomplete_and_inf_earliest_rejected() {
+    assert_eq!(
+        time_interval_to_interval(TimeInterval {
+            earliest: INF,
+            latest: INF,
+            left_open: false,
+            right_open: false,
+        }),
+        Err(DistributionError::InvalidBounds)
+    );
+
+    let empty = Interval {
+        lower: 3,
+        lower_open: true,
+        upper: UpperBound::Finite {
+            value: 3,
+            open: false,
+        },
+    };
+    assert_eq!(
+        TimingSpec::interval(empty).validate(),
+        Err(DistributionError::InvalidBounds)
+    );
+
+    let mut builder = UniversalBuilder::new();
+    let p0 = builder.add_labeled_place("p0", "P0", 1);
+    let timing = TimingSpec::interval(Interval::closed(0, 1))
+        .with_distribution(Distribution::Exponential { rate: -1.0 });
+    let t0 = builder.add_timed_transition("t0", "bad", timing);
+    builder.add_input(p0, t0, 1);
+
+    let (_, report) = builder.build_model().forget_stochastic();
+    assert_eq!(report.overall_kind(), ApproximationKind::Incomplete);
+}
+
+#[test]
+fn empty_arc_timing_does_not_emit_spurious_degradation_and_try_from_timed_matches() {
+    let mut builder = UniversalBuilder::new();
+    let p0 = builder.add_labeled_place("p0", "Ready", 1);
+    let p1 = builder.add_labeled_place("p1", "Done", 0);
+    let t0 = builder.add_timed_transition("t0", "go", TimingSpec::interval(Interval::closed(1, 2)));
+    builder.add_arc(
+        p0,
+        t0,
+        ArcDir::Input,
+        1,
+        unipn::UniversalArc::default().with_timing(ArcTiming { age_interval: None }),
+    );
+    builder.add_output(t0, p1, 1);
+    let model = builder.build_model();
+
+    assert!(!model.profiles.contains(ProfileFlag::ArcTime));
+    let (untimed, forget_report) = model.forget_timing();
+    assert!(untimed.net.arcs().iter().all(|a| a.kind.timing.is_none()));
+    assert!(
+        forget_report
+            .entries
+            .iter()
+            .all(|e| e.dropped_profile != Some(ProfileFlag::ArcTime))
+    );
+
+    let (_, _, tpn_report) = model.to_tpn_net();
+    assert!(tpn_report.is_exact());
+
+    let mut tb = TimedBuilder::new();
+    let tp0 = tb.add_marked_place(
+        "p0",
+        TimedPlaceKind {
+            capacity: Some(2),
+            saturate: false,
+        },
+        1,
+    );
+    let tt0 = tb.add_transition(
+        "t0",
+        TimedTransitionKind {
+            interval: TimeInterval::closed(1, 3),
+            priority: 2,
+            core: 0,
+            suspendable: false,
+        },
+    );
+    tb.add_arc(tp0, tt0, ArcDir::Input, 1, ());
+    let (timed, state) = tb.build();
+    let expected = UniversalModel::try_from_timed(&timed, state.clone()).unwrap();
+    assert_eq!(UniversalNet::try_from(&timed).unwrap(), expected.net);
+    assert_eq!(UniversalModel::try_from((&timed, state)).unwrap(), expected);
+}
