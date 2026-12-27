@@ -18,6 +18,7 @@
 pub mod backend;
 pub mod codec;
 pub mod convert;
+pub mod exec_hlpn;
 pub mod expr;
 pub mod formats;
 pub mod gtspn;
@@ -31,6 +32,10 @@ pub mod validate;
 
 pub use backend::{
     BackendResult, BackendTraceStep, BackendVerdict, BuiltinLpnBackend, PnBackend, QuerySpec,
+};
+pub use exec_hlpn::{
+    BuiltinHigherOrderBackend, DomainOverflowPolicy, FiredMode, HigherOrderConfig,
+    HigherOrderError, HigherOrderNetView, HigherOrderState,
 };
 pub use codec::{
     CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope,

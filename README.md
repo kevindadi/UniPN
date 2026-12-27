@@ -6,12 +6,12 @@ It intentionally implements **no tool-specific Petri-net frontends** (no dedicat
 
 ## Features
 
-- **Single intermediate representation** (`universal::UniversalModel` over `net::Net`): ordinary P/T, extended arcs (`Read`, `Inhibitor`, `Reset`, `Broadcast`), labels/roles, static priorities, dense-time intervals, arc age intervals, stochastic delay distributions, token color sorts, and data guards/updates.
-- **Explicit degradation ledger** (`DegradationReport`, `ApproximationKind`): every lossy projection or format export records what changed and its soundness polarity (`Exact`, `Extension`, `OverApprox`, `UnderApprox`, `Incomplete`).
-- **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML, plus an optional lossless **`JsonCodec`** (`unipn-model/1`, feature `json`) and structural validator (`UniversalModel::validate`).
-- **Versioned JSON envelopes** (`UnipnJsonEnvelope`, `UnipnReportEnvelope`): schema-tagged model (`unipn-model/1`) and analysis report (`unipn-report/1`) serialization with zero extra default runtime dependencies.
-- **Pluggable verification backends** (`PnBackend` + `BuiltinLpnBackend`) with witness ID resolution back to caller provenance.
-- **Net-agnostic analysis engines** (`analysis`): reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, and optional dense-time DBM state-class graphs (`timed` feature).
+- **Generic unified intermediate representation** (`universal::UniversalModel` over `net::Net` with `Marking<T>`, `TokenBag<V>`, and unified `TokenInit`): ordinary P/T, extended arcs (`Read`, `Inhibitor`, `Reset`, `Broadcast`), labels/roles, static priorities, dense-time and parametric intervals (`ParamInterval`), arc age intervals, stochastic delay distributions, token color sorts, structured arc binding/output terms (`InputArcTerm`, `TokenOutputTerm`), data guards/updates, and symbolic parameters (`Expr::Param`, `ParamSpec`, `instantiate()`).
+- **Explicit degradation ledger** (`DegradationReport`, `ApproximationKind`): every lossy projection (`forget_parametric`, `forget_*`, `to_timed_skeleton`) or format export records what changed and its soundness polarity (`Exact`, `Extension`, `OverApprox`, `UnderApprox`, `Incomplete`).
+- **Six bidirectional external codecs** (`ExternalCodec` + `IdMap`): ISO/IEC 15909 **PNML**, **Tina** `.net`, **LoLA** `.lola`, **Romeo** `.xml`, **TAPAAL** `.tapn`, and **ORIS** STPN XML, plus an optional lossless **`JsonCodec`** (`unipn-model/2`, feature `json`) and structural validator (`UniversalModel::validate`).
+- **Versioned JSON envelopes** (`UnipnJsonEnvelope`, `UnipnReportEnvelope`): schema-tagged model (`unipn-model/2`) and analysis report (`unipn-report/1`) serialization with zero extra default runtime dependencies.
+- **Pluggable verification backends** (`PnBackend`, `BuiltinLpnBackend`, `BuiltinHigherOrderBackend`) with witness ID resolution back to caller provenance.
+- **Net-agnostic analysis engines** (`analysis`): action-generic `TransitionSystem` / `explore_ts`, reachability exploration, Ample-set partial-order reduction (`por`), Farkas P-/T-semiflow invariants, CTL/fair-LTL checking, stuttering refinement, generic `ObligationStateView` checking, native DPN/numeric-token CPN execution (`HigherOrderNetView`), and optional dense-time DBM state-class graphs (`timed` feature).
 
 ## Usage
 
@@ -22,7 +22,7 @@ unipn = { git = "https://github.com/kevindadi/UniPN" }
 # Discrete-only consumers
 unipn = { git = "https://github.com/kevindadi/UniPN", default-features = false }
 
-# Enable lossless unipn-model/1 JsonCodec (adds optional serde_json)
+# Enable lossless unipn-model/2 JsonCodec (adds optional serde_json)
 unipn = { git = "https://github.com/kevindadi/UniPN", features = ["json"] }
 ```
 
