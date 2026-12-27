@@ -46,6 +46,21 @@ assert!(!export_deg.is_exact()); // PNML explicitly records dropped TimingSpec
 let _ = (pnml, result);
 ```
 
+## Examples
+
+Runnable, self-checking examples under `examples/` cover every model profile and codec:
+
+| Example | Profile | Command |
+| --- | --- | --- |
+| [`pt_net.rs`](examples/pt_net.rs) | `Pt` (Farkas invariants, LoLA/PNML) | `cargo run --example pt_net` |
+| [`lpn_extended_arcs.rs`](examples/lpn_extended_arcs.rs) | `Pt \| ExtendedArcs \| Labeled \| Priority` | `cargo run --example lpn_extended_arcs` |
+| [`timed_lpn.rs`](examples/timed_lpn.rs) | `Pt \| ExtendedArcs \| Labeled \| Time` (DBM SCG) | `cargo run --example timed_lpn` |
+| [`gtspn_stochastic.rs`](examples/gtspn_stochastic.rs) | `Pt \| Labeled \| Priority \| Time \| ArcTime \| Stochastic` | `cargo run --example gtspn_stochastic` |
+| [`dpn_data_petri_net.rs`](examples/dpn_data_petri_net.rs) | `Pt \| Labeled \| Data` | `cargo run --example dpn_data_petri_net` |
+| [`cpn_numeric_tokens.rs`](examples/cpn_numeric_tokens.rs) | `Pt \| ExtendedArcs \| Labeled \| Color \| Data` | `cargo run --example cpn_numeric_tokens` |
+| [`parametric_net.rs`](examples/parametric_net.rs) | `Pt \| Labeled \| Time \| Parametric` | `cargo run --example parametric_net` |
+| [`interchange_json_and_codecs.rs`](examples/interchange_json_and_codecs.rs) | Multi-profile `unipn-model/2` JSON + all 6 codecs | `cargo run --features json --example interchange_json_and_codecs` |
+
 ## Documentation
 
 Only two focused documents are maintained in this repository:

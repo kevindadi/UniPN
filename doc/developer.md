@@ -88,6 +88,7 @@ src/
   universal/      # Profile lattice, expr/interval, forgetful functors, codecs, backends
     formats/      # Zero-dep XML parser + PNML, Tina, LoLA, Romeo, TAPAAL, ORIS
   analysis/       # POR, invariants, labels, obligations, refinement, temporal, tpn
+examples/         # Runnable examples for every UniPN profile and codec
 tests/            # Net-agnostic integration tests
 doc/
   architecture.md # Design and soundness model
