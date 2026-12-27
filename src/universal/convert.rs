@@ -73,8 +73,15 @@ impl UniversalModel {
                 && let Some(dist) = timing.distribution.take()
             {
                 had_distribution = true;
-                if dist.validate().is_err() || !timing.interval.is_valid() {
-                    has_invalid = true;
+                match dist.support_enclosure() {
+                    Ok((enclosure, _)) => {
+                        if !timing.interval.is_valid() || !timing.interval.encloses(enclosure) {
+                            has_invalid = true;
+                        }
+                    }
+                    Err(_) => {
+                        has_invalid = true;
+                    }
                 }
                 if let Distribution::Immediate { priority, .. } = dist
                     && priority != 0
@@ -90,7 +97,7 @@ impl UniversalModel {
             let (kind, detail) = if has_invalid {
                 (
                     ApproximationKind::Incomplete,
-                    "invalid stochastic firing distribution or timing interval dropped while keeping timing intervals",
+                    "stochastic firing distribution dropped with invalid or non-enclosing timing interval",
                 )
             } else {
                 (
@@ -252,15 +259,49 @@ impl UniversalModel {
                 && data.has_params()
             {
                 had_params = true;
+                if data.guard.as_ref().is_some_and(super::expr::BoolExpr::has_params) {
+                    data.guard = None;
+                }
+                if let Some(upd) = &mut data.update {
+                    upd.retain(|_, expr| !expr.has_params());
+                    if upd.is_empty() {
+                        data.update = None;
+                    }
+                }
+                if data.is_empty() {
+                    transition.kind.data = None;
+                }
             }
         }
-        if out
+        let has_arc_params = out
             .net
             .arcs()
             .iter()
-            .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_params))
-        {
+            .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_params));
+        if has_arc_params {
             had_params = true;
+            let (places, transitions, mut arcs) = out.net.into_parts();
+            for arc in &mut arcs {
+                if let Some(data) = &mut arc.kind.data
+                    && data.has_params()
+                {
+                    if data.guard.as_ref().is_some_and(super::expr::BoolExpr::has_params) {
+                        data.guard = None;
+                    }
+                    if let Some(upd) = &mut data.update {
+                        upd.retain(|_, expr| !expr.has_params());
+                        if upd.is_empty() {
+                            data.update = None;
+                        }
+                    }
+                    data.input_patterns.retain(|t| !t.has_params());
+                    data.output_terms.retain(|t| !t.has_params());
+                    if data.is_empty() {
+                        arc.kind.data = None;
+                    }
+                }
+            }
+            out.net = UniversalNet::from_parts(places, transitions, arcs);
         }
 
         if had_params {
@@ -318,10 +359,65 @@ impl UniversalModel {
         if has_arc_color {
             had_color = true;
         }
+        let mut multiplicity_loss = false;
         if needs_arc_rewrite {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
                 if let Some(spec) = &mut arc.kind.data {
+                    if spec.arc_expr.is_some()
+                        && spec.input_patterns.is_empty()
+                        && spec.output_terms.is_empty()
+                    {
+                        multiplicity_loss = true;
+                    }
+                    if matches!(arc.direction, ArcDir::Input | ArcDir::Read)
+                        && !spec.input_patterns.is_empty()
+                    {
+                        let mut sum = 0usize;
+                        let mut ok = true;
+                        for term in &spec.input_patterns {
+                            match term.multiplicity {
+                                super::expr::Expr::Lit(super::expr::Val::Concrete(
+                                    super::expr::ConcreteVal::Int(n),
+                                )) if n > 0 => {
+                                    if let Ok(w) = usize::try_from(n) {
+                                        sum = sum.saturating_add(w);
+                                    } else {
+                                        ok = false;
+                                    }
+                                }
+                                _ => ok = false,
+                            }
+                        }
+                        if ok && sum > 0 {
+                            arc.weight = sum;
+                        } else {
+                            multiplicity_loss = true;
+                        }
+                    }
+                    if arc.direction == ArcDir::Output && !spec.output_terms.is_empty() {
+                        let mut sum = 0usize;
+                        let mut ok = true;
+                        for term in &spec.output_terms {
+                            match term.multiplicity {
+                                super::expr::Expr::Lit(super::expr::Val::Concrete(
+                                    super::expr::ConcreteVal::Int(n),
+                                )) if n > 0 => {
+                                    if let Ok(w) = usize::try_from(n) {
+                                        sum = sum.saturating_add(w);
+                                    } else {
+                                        ok = false;
+                                    }
+                                }
+                                _ => ok = false,
+                            }
+                        }
+                        if ok && sum > 0 {
+                            arc.weight = sum;
+                        } else {
+                            multiplicity_loss = true;
+                        }
+                    }
                     spec.arc_expr = None;
                     spec.input_patterns.clear();
                     spec.output_terms.clear();
@@ -333,14 +429,20 @@ impl UniversalModel {
             out.net = UniversalNet::from_parts(places, transitions, arcs);
         }
 
-        if out.profiles.contains(ProfileFlag::Color) || had_color {
+        if out.profiles.contains(ProfileFlag::Color) || had_color || multiplicity_loss {
             out.profiles.remove(ProfileFlag::Color);
-            step_report.record(
-                "forget_color",
-                Some(ProfileFlag::Color),
-                ApproximationKind::OverApprox,
-                "colored token sorts, arc expressions, and colored token bags dropped",
-            );
+            let (kind, detail) = if multiplicity_loss {
+                (
+                    ApproximationKind::Incomplete,
+                    "colored arc expressions or dynamic/opaque multiplicities dropped without exact weight folding",
+                )
+            } else {
+                (
+                    ApproximationKind::OverApprox,
+                    "colored token sorts, arc expressions, and colored token bags dropped",
+                )
+            };
+            step_report.record("forget_color", Some(ProfileFlag::Color), kind, detail);
         }
 
         out.degradations = self.degradations.clone();

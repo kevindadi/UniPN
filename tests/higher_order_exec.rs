@@ -544,14 +544,8 @@ fn timed_cpn_binding_level_clocks_and_intermediate_vs_atomic() {
         .unwrap();
     // Under Atomic, `tb` keeps its remaining clock [0, 3] and can fire; under
     // Intermediate, `ta` consuming `shared` temporarily disables `tb`, resetting it to [1, 4].
-    let tb_mode = unipn::FiredMode {
-        transition: tb,
-        binding: BTreeMap::new(),
-    };
-    let ta_mode = unipn::FiredMode {
-        transition: ta,
-        binding: BTreeMap::new(),
-    };
+    let tb_mode = unipn::FiredMode::plain(tb);
+    let ta_mode = unipn::FiredMode::plain(ta);
     let after_ta_atomic = g_atomic
         .edges
         .iter()
@@ -572,4 +566,265 @@ fn timed_cpn_binding_level_clocks_and_intermediate_vs_atomic() {
         after_ta_inter.firing_interval(&tb_mode),
         Some(Interval::closed(1, 4))
     );
+}
+
+#[test]
+fn wildcard_nondeterminism_dynamic_multiplicity_and_broadcast_sort() {
+    // 1. Consuming Wildcard(1) on {Int(1), Int(2)} explores BOTH {Int(1)} and {Int(2)}.
+    let mut b = UniversalBuilder::new();
+    let p = b.add_bag_place(
+        "p",
+        UniversalPlace::labeled("P").with_color_sort(ColorSort::Int {
+            domain: Some((0, 10)),
+        }),
+        TokenBag::from_tokens([DataVal::int(1), DataVal::int(2)]),
+    );
+    let out = b.add_marked_place("out", UniversalPlace::labeled("Out"), 0);
+    let t = b.add_labeled_transition("t", "take");
+    b.add_arc(
+        p,
+        t,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::wildcard(Expr::const_int(1))],
+            ..Default::default()
+        }),
+    );
+    b.add_output(t, out, 1);
+    let g = b
+        .build_model()
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert!(g.states.iter().any(|s| s.marking[p].total_count() == 1 && s.marking[p].contains(&DataVal::int(1), 1)));
+    assert!(g.states.iter().any(|s| s.marking[p].total_count() == 1 && s.marking[p].contains(&DataVal::int(2), 1)));
+
+    // 2. [Wildcard(1), Exact(Int(1))] on {Int(1), Int(2)} must fire without spurious deadlock.
+    let mut b2 = UniversalBuilder::new();
+    let p2 = b2.add_bag_place(
+        "p2",
+        UniversalPlace::labeled("P2").with_color_sort(ColorSort::Int {
+            domain: Some((0, 10)),
+        }),
+        TokenBag::from_tokens([DataVal::int(1), DataVal::int(2)]),
+    );
+    let done2 = b2.add_marked_place(
+        "done2",
+        UniversalPlace::labeled("Done2").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let t2 = b2.add_labeled_transition("t2", "pair");
+    b2.add_arc(
+        p2,
+        t2,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![
+                InputArcTerm::wildcard(Expr::const_int(1)),
+                InputArcTerm::exact(DataVal::int(1)),
+            ],
+            ..Default::default()
+        }),
+    );
+    b2.add_output(t2, done2, 1);
+    let g2 = b2
+        .build_model()
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert!(g2.states.iter().any(|s| s.marking[done2].total_count() == 1));
+
+    // 3. Dynamic multiplicity referencing a variable bound by a LATER arc works regardless of order.
+    let mut b3 = UniversalBuilder::new();
+    let pool = b3.add_marked_place("pool", UniversalPlace::labeled("Pool"), 3);
+    let key = b3.add_bag_place(
+        "key",
+        UniversalPlace::labeled("Key").with_color_sort(ColorSort::Int {
+            domain: Some((1, 5)),
+        }),
+        TokenBag::singleton(DataVal::int(2)),
+    );
+    let dst = b3.add_marked_place("dst", UniversalPlace::labeled("Dst"), 0);
+    let t3 = b3.add_labeled_transition("t3", "dyn_take");
+    // Dynamic multiplicity arc added BEFORE the Bind("k") arc!
+    b3.add_arc(
+        pool,
+        t3,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::wildcard(Expr::var("k"))],
+            ..Default::default()
+        }),
+    );
+    b3.add_arc(
+        key,
+        t3,
+        ArcDir::Read,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::bind("k")],
+            ..Default::default()
+        }),
+    );
+    b3.add_output(t3, dst, 1);
+    let g3 = b3
+        .build_model()
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert!(g3.states.iter().any(|s| s.marking[pool].total_count() == 1 && s.marking[dst].total_count() == 1));
+
+    // 4. Broadcast enforces destination ColorSort.
+    let mut b4 = UniversalBuilder::new();
+    let src4 = b4.add_bag_place(
+        "src4",
+        UniversalPlace::labeled("Src4").with_color_sort(ColorSort::Int {
+            domain: Some((0, 10)),
+        }),
+        TokenBag::singleton(DataVal::int(9)),
+    );
+    let dst4 = b4.add_marked_place(
+        "dst4",
+        UniversalPlace::labeled("Dst4").with_color_sort(ColorSort::Int {
+            domain: Some((0, 5)),
+        }),
+        0,
+    );
+    let t4 = b4.add_labeled_transition("t4", "bcast_sort");
+    b4.add_broadcast(src4, t4, dst4);
+    let g4 = b4
+        .build_model()
+        .explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())
+        .unwrap();
+    assert_eq!(g4.state_count(), 1);
+    assert_eq!(g4.states[0].marking[dst4].total_count(), 0);
+}
+
+#[test]
+fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
+    use unipn::{ApproximationKind, DomainOverflowPolicy};
+
+    // 1. GuardResult::Unknown (x == 1 && x == 2 with x = Unknown) downgrades to OverApprox.
+    let mut ub = UniversalBuilder::new();
+    let p0 = ub.add_marked_place(
+        "p0",
+        UniversalPlace::labeled("P0").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        1,
+    );
+    let p1 = ub.add_marked_place(
+        "p1",
+        UniversalPlace::labeled("P1").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let tu = ub.add_transition(
+        "tu",
+        UniversalTransition::labeled("tu").with_data(TransitionDataSpec::default().with_guard(
+            BoolExpr::And(
+                Box::new(BoolExpr::Cmp {
+                    op: CmpOp::Eq,
+                    lhs: Box::new(Expr::var("x")),
+                    rhs: Box::new(Expr::const_int(1)),
+                }),
+                Box::new(BoolExpr::Cmp {
+                    op: CmpOp::Eq,
+                    lhs: Box::new(Expr::var("x")),
+                    rhs: Box::new(Expr::const_int(2)),
+                }),
+            ),
+        )),
+    );
+    ub.add_input(p0, tu, 1);
+    ub.add_output(tu, p1, 1);
+    let mut store = DataStoreSpec::new();
+    store.init_vars.insert("x".into(), DataVal::Unknown);
+    let u_model = ub.build_model().with_data_store(store);
+    let res_u = BuiltinHigherOrderBackend::default().verify(
+        &u_model,
+        &QuerySpec::ReachableMarking {
+            required_tokens: BTreeMap::from([(p1, 1)]),
+        },
+    );
+    assert_eq!(res_u.verdict, BackendVerdict::Unknown);
+    assert_eq!(res_u.degradations.overall_kind(), ApproximationKind::OverApprox);
+
+    // 2. Binding cap hit after guard filtering marks truncated + Incomplete -> Unknown.
+    let mut cb = UniversalBuilder::new();
+    let src = cb.add_bag_place(
+        "src",
+        UniversalPlace::labeled("Src").with_color_sort(ColorSort::Int {
+            domain: Some((0, 10)),
+        }),
+        TokenBag::from_tokens([DataVal::int(1), DataVal::int(2), DataVal::int(3)]),
+    );
+    let dst = cb.add_marked_place("dst", UniversalPlace::labeled("Dst"), 0);
+    let tc = cb.add_labeled_transition("tc", "pick");
+    cb.add_arc(
+        src,
+        tc,
+        ArcDir::Input,
+        1,
+        UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::bind("x")],
+            ..Default::default()
+        }),
+    );
+    cb.add_output(tc, dst, 1);
+    let cap_model = cb.build_model();
+    let cap_backend = BuiltinHigherOrderBackend::new(
+        AnalysisConfig::default(),
+        HigherOrderConfig {
+            max_bindings_per_transition: 1,
+            ..HigherOrderConfig::default()
+        },
+    );
+    let cap_res = cap_backend.verify(&cap_model, &QuerySpec::DeadlockFreedom);
+    assert_eq!(cap_res.verdict, BackendVerdict::Unknown);
+    assert_eq!(cap_res.degradations.overall_kind(), ApproximationKind::Incomplete);
+
+    // 3. DomainOverflowPolicy::Clamp stays Exact, while Unknown widens to OverApprox.
+    let mut db = UniversalBuilder::new();
+    let dp0 = db.add_marked_place(
+        "dp0",
+        UniversalPlace::labeled("DP0").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        1,
+    );
+    let dp1 = db.add_marked_place(
+        "dp1",
+        UniversalPlace::labeled("DP1").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        0,
+    );
+    let mut ovf = VarUpdate::new();
+    ovf.insert("y".into(), Expr::const_int(10));
+    let dt = db.add_transition(
+        "dt",
+        UniversalTransition::labeled("dt").with_data(TransitionDataSpec::default().with_update(ovf)),
+    );
+    db.add_input(dp0, dt, 1);
+    db.add_output(dt, dp1, 1);
+    let mut dstore = DataStoreSpec::new();
+    dstore.init_vars.insert("y".into(), DataVal::int(0));
+    dstore.domains.insert("y".into(), (0, 5));
+    let d_model = db.build_model().with_data_store(dstore);
+
+    let clamp_res = BuiltinHigherOrderBackend::new(
+        AnalysisConfig::default(),
+        HigherOrderConfig {
+            domain_policy: DomainOverflowPolicy::Clamp,
+            ..HigherOrderConfig::default()
+        },
+    )
+    .verify(&d_model, &QuerySpec::DeadlockFreedom);
+    assert_eq!(clamp_res.verdict, BackendVerdict::Satisfied);
+    assert!(clamp_res.degradations.is_exact());
+
+    let unk_res = BuiltinHigherOrderBackend::new(
+        AnalysisConfig::default(),
+        HigherOrderConfig {
+            domain_policy: DomainOverflowPolicy::Unknown,
+            ..HigherOrderConfig::default()
+        },
+    )
+    .verify(&d_model, &QuerySpec::DeadlockFreedom);
+    assert_eq!(unk_res.verdict, BackendVerdict::Unknown);
+    assert_eq!(unk_res.degradations.overall_kind(), ApproximationKind::OverApprox);
 }

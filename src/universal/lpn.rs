@@ -362,6 +362,68 @@ impl UniversalModel {
         self.initial.to_count_marking()
     }
 
+    /// Check whether a structural P-semiflow is a behavioral invariant of this
+    /// model, guarding against colored/opaque/dynamic `Input`/`Output` arc terms
+    /// whose effective token count may differ from `arc.weight`.
+    pub fn p_invariant_status(
+        &self,
+        semiflow: &crate::analysis::invariants::PSemiflow,
+    ) -> crate::analysis::invariants::InvariantStatus {
+        use crate::analysis::invariants::InvariantStatus;
+
+        let mut non_uniform = Vec::new();
+        for arc in self.net.arcs() {
+            if !matches!(arc.direction, ArcDir::Input | ArcDir::Output) {
+                continue;
+            }
+            if semiflow.coefficient(arc.place) == 0 {
+                continue;
+            }
+            let Some(data) = &arc.kind.data else {
+                continue;
+            };
+            let is_non_uniform = if arc.direction == ArcDir::Input {
+                if !data.input_patterns.is_empty() {
+                    let sum: Option<usize> = data.input_patterns.iter().try_fold(0usize, |acc, t| {
+                        match t.multiplicity {
+                            Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
+                                if n > 0 =>
+                            {
+                                acc.checked_add(usize::try_from(n).ok()?)
+                            }
+                            _ => None,
+                        }
+                    });
+                    sum != Some(arc.weight)
+                } else {
+                    data.arc_expr.is_some()
+                }
+            } else if !data.output_terms.is_empty() {
+                let sum: Option<usize> = data.output_terms.iter().try_fold(0usize, |acc, t| {
+                    match t.multiplicity {
+                        Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
+                            if n > 0 =>
+                        {
+                            acc.checked_add(usize::try_from(n).ok()?)
+                        }
+                        _ => None,
+                    }
+                });
+                sum != Some(arc.weight)
+            } else {
+                data.arc_expr.is_some()
+            };
+            if is_non_uniform && !non_uniform.contains(&arc.place) {
+                non_uniform.push(arc.place);
+            }
+        }
+        if !non_uniform.is_empty() {
+            non_uniform.sort_by_key(|p| p.index());
+            return InvariantStatus::NonUniformArcInSupport(non_uniform);
+        }
+        crate::analysis::invariants::p_invariant_status(&self.net, semiflow, &self.initial)
+    }
+
     /// Infer the feature flags actually used by `net`.
     pub fn infer_profile(net: &UniversalNet) -> UnipnProfile {
         Self::infer_profile_with_store(

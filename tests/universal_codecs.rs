@@ -837,3 +837,27 @@ fn builtin_lpn_backend_handles_extension_under_approx_and_unknown_places() {
         BackendVerdict::Unsupported
     );
 }
+
+#[test]
+fn oris_import_derives_default_interval_from_distribution_support() {
+    let xml = r#"<tpn>
+  <place id="p0" label="P0" marking="1"/>
+  <transition id="t_det" label="det" policy="ENABLING">
+    <distribution type="DET" delay="4"/>
+  </transition>
+  <transition id="t_uni" label="uni" policy="ENABLING">
+    <distribution type="UNI" lo="1" hi="5"/>
+  </transition>
+  <arc place="p0" transition="t_det" type="input" weight="1"/>
+  <arc place="p0" transition="t_uni" type="input" weight="1"/>
+</tpn>"#;
+    let (model, _, _) = OrisCodec.import(xml).unwrap();
+    assert_eq!(
+        model.net.transitions[0].kind.timing.as_ref().unwrap().interval,
+        Interval::closed(4, 4)
+    );
+    assert_eq!(
+        model.net.transitions[1].kind.timing.as_ref().unwrap().interval,
+        Interval::closed(1, 5)
+    );
+}

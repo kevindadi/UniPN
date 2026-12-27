@@ -2,6 +2,7 @@
 //! Data Petri Nets (DPN), and numeric/colored token Petri nets (CPN) over one
 //! [`UniversalModel`] without frontend-specific wrapper types.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -14,20 +15,54 @@ use crate::analysis::{
 use crate::net::{ArcDir, Marking, PlaceId, TokenBag, TransitionId};
 
 use super::backend::{BackendResult, BackendTraceStep, BackendVerdict, PnBackend, QuerySpec};
-use super::expr::{ConcreteVal, DataVal, Expr, Val, eval_expr, eval_guard};
+use super::expr::{ConcreteVal, DataVal, Expr, GuardResult, Val, eval_expr, eval_guard};
 use super::hlpn::TokenPattern;
 use super::lpn::{CapacityPolicy, UniversalModel};
 use super::param::{TokenInit, value_matches_sort};
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
 use super::validate::ValidationError;
 
-/// One fired transition paired with its concrete variable binding (empty for
-/// uncolored P/T and DPN steps).
+/// One fired transition paired with its concrete variable binding and any
+/// nondeterministic wildcard token sub-bags consumed (empty for uncolored P/T
+/// and DPN steps).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FiredMode {
     pub transition: TransitionId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binding: BTreeMap<String, DataVal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wildcard_consumed: Vec<((usize, usize), TokenBag<DataVal>)>,
+}
+
+impl FiredMode {
+    /// Construct a plain mode carrying no binding or wildcard selection.
+    pub fn plain(transition: TransitionId) -> Self {
+        Self {
+            transition,
+            binding: BTreeMap::new(),
+            wildcard_consumed: Vec::new(),
+        }
+    }
+
+    /// Construct a mode carrying a concrete variable binding and no wildcard selection.
+    pub fn new(transition: TransitionId, binding: BTreeMap<String, DataVal>) -> Self {
+        Self {
+            transition,
+            binding,
+            wildcard_consumed: Vec::new(),
+        }
+    }
+}
+
+/// Soundness diagnostics accumulated while exploring a [`HigherOrderNetView`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HigherOrderDiagnostics {
+    /// True if `max_bindings_per_transition` cut off at least one valid mode.
+    pub binding_cap_hit: bool,
+    /// True if a transition actually fired while its guard evaluated to `GuardResult::Unknown`.
+    pub unknown_guard_admitted: bool,
+    /// True if `DomainOverflowPolicy::Unknown` widened an out-of-domain update to `Unknown`.
+    pub domain_widened_to_unknown: bool,
 }
 
 impl ActionTransition for FiredMode {
@@ -137,11 +172,93 @@ impl fmt::Display for HigherOrderError {
 
 impl std::error::Error for HigherOrderError {}
 
+struct ArcReq {
+    tr_arc_pos: usize,
+    term_idx: usize,
+    place: PlaceId,
+    consumes: bool,
+    pattern: TokenPattern,
+    mult_expr: Expr,
+}
+
+fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Lit(_) | Expr::Param(_) => {}
+        Expr::Ref(name) => {
+            out.insert(name.clone());
+        }
+        Expr::BinOp { lhs, rhs, .. } => {
+            collect_expr_refs(lhs, out);
+            collect_expr_refs(rhs, out);
+        }
+    }
+}
+
+fn enumerate_subbags_inner(
+    entries: &[(DataVal, usize)],
+    idx: usize,
+    remaining: usize,
+    current: &mut TokenBag<DataVal>,
+    limit: usize,
+    out: &mut Vec<TokenBag<DataVal>>,
+    cap_hit: &Cell<bool>,
+) {
+    if remaining == 0 {
+        if out.len() >= limit {
+            cap_hit.set(true);
+            return;
+        }
+        out.push(current.clone());
+        return;
+    }
+    if idx == entries.len() {
+        return;
+    }
+    let suffix_max: usize = entries[idx..].iter().map(|(_, c)| *c).sum();
+    if suffix_max < remaining {
+        return;
+    }
+    let (val, cnt) = &entries[idx];
+    let max_take = (*cnt).min(remaining);
+    for take in 0..=max_take {
+        if take > 0 {
+            current.insert(val.clone(), take);
+        }
+        enumerate_subbags_inner(entries, idx + 1, remaining - take, current, limit, out, cap_hit);
+        if take > 0 {
+            let _ = current.remove(val, take);
+        }
+        if out.len() >= limit && cap_hit.get() {
+            return;
+        }
+    }
+}
+
+fn enumerate_subbags(
+    bag: &TokenBag<DataVal>,
+    mult: usize,
+    limit: usize,
+    cap_hit: &Cell<bool>,
+) -> Vec<TokenBag<DataVal>> {
+    let entries: Vec<(DataVal, usize)> = bag
+        .entries()
+        .iter()
+        .map(|(v, &c)| (v.clone(), c))
+        .collect();
+    let mut current = TokenBag::new();
+    let mut out = Vec::new();
+    enumerate_subbags_inner(&entries, 0, mult, &mut current, limit.max(1), &mut out, cap_hit);
+    out
+}
+
 /// Action-generic execution view over [`UniversalModel`] supporting P/T, DPN,
 /// and numeric/colored-token CPN semantics natively.
 pub struct HigherOrderNetView<'a> {
     model: &'a UniversalModel,
     config: HigherOrderConfig,
+    binding_cap_hit: Cell<bool>,
+    unknown_guard_admitted: Cell<bool>,
+    domain_widened_to_unknown: Cell<bool>,
 }
 
 impl<'a> HigherOrderNetView<'a> {
@@ -194,7 +311,22 @@ impl<'a> HigherOrderNetView<'a> {
                 }
             }
         }
-        Ok(Self { model, config })
+        Ok(Self {
+            model,
+            config,
+            binding_cap_hit: Cell::new(false),
+            unknown_guard_admitted: Cell::new(false),
+            domain_widened_to_unknown: Cell::new(false),
+        })
+    }
+
+    /// Return accumulated soundness diagnostics from execution queries on this view.
+    pub fn diagnostics(&self) -> HigherOrderDiagnostics {
+        HigherOrderDiagnostics {
+            binding_cap_hit: self.binding_cap_hit.get(),
+            unknown_guard_admitted: self.unknown_guard_admitted.get(),
+            domain_widened_to_unknown: self.domain_widened_to_unknown.get(),
+        }
     }
 
     fn overlay_env(
@@ -223,24 +355,31 @@ impl<'a> HigherOrderNetView<'a> {
         transition: TransitionId,
         vars: &BTreeMap<String, DataVal>,
         binding: &BTreeMap<String, DataVal>,
-    ) -> bool {
+    ) -> GuardResult {
         let env = Self::overlay_env(vars, binding);
+        let mut combined = GuardResult::True;
         if let Some(tr) = self.model.net.transition(transition)
             && let Some(data) = &tr.kind.data
             && let Some(guard) = &data.guard
-            && !eval_guard(guard, &env).is_not_false()
         {
-            return false;
+            match eval_guard(guard, &env) {
+                GuardResult::False => return GuardResult::False,
+                GuardResult::Unknown => combined = GuardResult::Unknown,
+                GuardResult::True => {}
+            }
         }
         for arc in self.model.net.arcs_for(transition) {
             if let Some(data) = &arc.kind.data
                 && let Some(guard) = &data.guard
-                && !eval_guard(guard, &env).is_not_false()
             {
-                return false;
+                match eval_guard(guard, &env) {
+                    GuardResult::False => return GuardResult::False,
+                    GuardResult::Unknown => combined = GuardResult::Unknown,
+                    GuardResult::True => {}
+                }
             }
         }
-        true
+        combined
     }
 
     fn check_inhibitors(&self, marking: &Marking<TokenBag<DataVal>>, transition: TransitionId) -> bool {
@@ -258,77 +397,184 @@ impl<'a> HigherOrderNetView<'a> {
     #[allow(clippy::too_many_arguments)]
     fn backtrack_requirements(
         &self,
-        reqs: &[(PlaceId, bool, TokenPattern, Expr)],
+        transition: TransitionId,
+        reqs: &[ArcReq],
         idx: usize,
         state: &HigherOrderState,
         input_rem: &mut [TokenBag<DataVal>],
         binding: &mut BTreeMap<String, DataVal>,
-        out: &mut BTreeSet<BTreeMap<String, DataVal>>,
+        wildcards: &mut Vec<((usize, usize), TokenBag<DataVal>)>,
+        out: &mut BTreeSet<FiredMode>,
     ) {
-        if out.len() >= self.config.max_bindings_per_transition {
-            return;
-        }
         if idx == reqs.len() {
-            out.insert(binding.clone());
+            if !self
+                .guards_allow(transition, &state.vars, binding)
+                .is_not_false()
+            {
+                return;
+            }
+            let mode = FiredMode {
+                transition,
+                binding: binding.clone(),
+                wildcard_consumed: wildcards.clone(),
+            };
+            if out.contains(&mode) {
+                return;
+            }
+            if out.len() >= self.config.max_bindings_per_transition {
+                self.binding_cap_hit.set(true);
+                return;
+            }
+            out.insert(mode);
             return;
         }
-        let (place, consumes, pattern, mult_expr) = &reqs[idx];
+        if out.len() >= self.config.max_bindings_per_transition && self.binding_cap_hit.get() {
+            return;
+        }
+        let req = &reqs[idx];
         let env = Self::overlay_env(&state.vars, binding);
-        let Some(mult) = Self::eval_mult(mult_expr, &env) else {
+        let Some(mult) = Self::eval_mult(&req.mult_expr, &env) else {
             return;
         };
-        let p_idx = place.index();
+        let p_idx = req.place.index();
         if p_idx >= input_rem.len() {
             return;
         }
 
-        match pattern {
+        match &req.pattern {
             TokenPattern::Wildcard => {
-                if *consumes {
+                if req.consumes {
                     let available = input_rem[p_idx].total_count();
                     if available < mult {
                         return;
                     }
-                    let snapshot = input_rem[p_idx].clone();
-                    let mut left = mult;
-                    for (val, &cnt) in snapshot.entries() {
-                        if left == 0 {
-                            break;
+                    let only_unit = input_rem[p_idx].entries().len() == 1
+                        && input_rem[p_idx].entries().contains_key(&DataVal::Unit);
+                    if only_unit {
+                        let _ = input_rem[p_idx].remove(&DataVal::Unit, mult);
+                        self.backtrack_requirements(
+                            transition,
+                            reqs,
+                            idx + 1,
+                            state,
+                            input_rem,
+                            binding,
+                            wildcards,
+                            out,
+                        );
+                        input_rem[p_idx].insert(DataVal::Unit, mult);
+                    } else {
+                        let subbag_limit = self.config.max_bindings_per_transition.saturating_mul(4).max(16);
+                        let subbags = enumerate_subbags(
+                            &input_rem[p_idx],
+                            mult,
+                            subbag_limit,
+                            &self.binding_cap_hit,
+                        );
+                        for chosen in subbags {
+                            let snapshot = input_rem[p_idx].clone();
+                            let mut ok = true;
+                            for (val, &cnt) in chosen.entries() {
+                                if !input_rem[p_idx].remove(val, cnt) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                wildcards.push(((req.tr_arc_pos, req.term_idx), chosen));
+                                self.backtrack_requirements(
+                                    transition,
+                                    reqs,
+                                    idx + 1,
+                                    state,
+                                    input_rem,
+                                    binding,
+                                    wildcards,
+                                    out,
+                                );
+                                wildcards.pop();
+                            }
+                            input_rem[p_idx] = snapshot;
+                            if out.len() >= self.config.max_bindings_per_transition
+                                && self.binding_cap_hit.get()
+                            {
+                                return;
+                            }
                         }
-                        let take = cnt.min(left);
-                        let _ = input_rem[p_idx].remove(val, take);
-                        left -= take;
                     }
-                    self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
-                    input_rem[p_idx] = snapshot;
                 } else if state.marking[p_idx].total_count() >= mult {
-                    self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                    self.backtrack_requirements(
+                        transition,
+                        reqs,
+                        idx + 1,
+                        state,
+                        input_rem,
+                        binding,
+                        wildcards,
+                        out,
+                    );
                 }
             }
             TokenPattern::Exact(val) => {
-                if *consumes {
+                if req.consumes {
                     if !input_rem[p_idx].remove(val, mult) {
                         return;
                     }
-                    self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                    self.backtrack_requirements(
+                        transition,
+                        reqs,
+                        idx + 1,
+                        state,
+                        input_rem,
+                        binding,
+                        wildcards,
+                        out,
+                    );
                     input_rem[p_idx].insert(val.clone(), mult);
                 } else if state.marking[p_idx].contains(val, mult) {
-                    self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                    self.backtrack_requirements(
+                        transition,
+                        reqs,
+                        idx + 1,
+                        state,
+                        input_rem,
+                        binding,
+                        wildcards,
+                        out,
+                    );
                 }
             }
             TokenPattern::Bind(var) => {
                 if let Some(existing) = binding.get(var).cloned() {
-                    if *consumes {
+                    if req.consumes {
                         if !input_rem[p_idx].remove(&existing, mult) {
                             return;
                         }
-                        self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                        self.backtrack_requirements(
+                            transition,
+                            reqs,
+                            idx + 1,
+                            state,
+                            input_rem,
+                            binding,
+                            wildcards,
+                            out,
+                        );
                         input_rem[p_idx].insert(existing, mult);
                     } else if state.marking[p_idx].contains(&existing, mult) {
-                        self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                        self.backtrack_requirements(
+                            transition,
+                            reqs,
+                            idx + 1,
+                            state,
+                            input_rem,
+                            binding,
+                            wildcards,
+                            out,
+                        );
                     }
                 } else {
-                    let source_bag = if *consumes {
+                    let source_bag = if req.consumes {
                         &input_rem[p_idx]
                     } else {
                         &state.marking[p_idx]
@@ -340,17 +586,28 @@ impl<'a> HigherOrderNetView<'a> {
                         .map(|(v, _)| v.clone())
                         .collect();
                     for cand in candidates {
-                        if out.len() >= self.config.max_bindings_per_transition {
-                            return;
-                        }
-                        if *consumes && !input_rem[p_idx].remove(&cand, mult) {
+                        if req.consumes && !input_rem[p_idx].remove(&cand, mult) {
                             continue;
                         }
                         binding.insert(var.clone(), cand.clone());
-                        self.backtrack_requirements(reqs, idx + 1, state, input_rem, binding, out);
+                        self.backtrack_requirements(
+                            transition,
+                            reqs,
+                            idx + 1,
+                            state,
+                            input_rem,
+                            binding,
+                            wildcards,
+                            out,
+                        );
                         binding.remove(var);
-                        if *consumes {
+                        if req.consumes {
                             input_rem[p_idx].insert(cand, mult);
+                        }
+                        if out.len() >= self.config.max_bindings_per_transition
+                            && self.binding_cap_hit.get()
+                        {
+                            return;
                         }
                     }
                 }
@@ -358,9 +615,9 @@ impl<'a> HigherOrderNetView<'a> {
         }
     }
 
-    fn collect_requirements(&self, transition: TransitionId) -> Vec<(PlaceId, bool, TokenPattern, Expr)> {
+    fn collect_requirements(&self, transition: TransitionId) -> Vec<ArcReq> {
         let mut reqs = Vec::new();
-        for arc in self.model.net.arcs_for(transition) {
+        for (tr_arc_pos, arc) in self.model.net.arcs_for(transition).enumerate() {
             let consumes = match arc.direction {
                 ArcDir::Input => true,
                 ArcDir::Read => false,
@@ -369,19 +626,90 @@ impl<'a> HigherOrderNetView<'a> {
             if let Some(data) = &arc.kind.data
                 && !data.input_patterns.is_empty()
             {
-                for term in &data.input_patterns {
-                    reqs.push((arc.place, consumes, term.pattern.clone(), term.multiplicity.clone()));
+                for (term_idx, term) in data.input_patterns.iter().enumerate() {
+                    reqs.push(ArcReq {
+                        tr_arc_pos,
+                        term_idx,
+                        place: arc.place,
+                        consumes,
+                        pattern: term.pattern.clone(),
+                        mult_expr: term.multiplicity.clone(),
+                    });
                 }
             } else {
-                reqs.push((
-                    arc.place,
+                reqs.push(ArcReq {
+                    tr_arc_pos,
+                    term_idx: 0,
+                    place: arc.place,
                     consumes,
-                    TokenPattern::Exact(DataVal::Unit),
-                    Expr::const_int(arc.weight as i64),
-                ));
+                    pattern: TokenPattern::Exact(DataVal::Unit),
+                    mult_expr: Expr::const_int(arc.weight as i64),
+                });
             }
         }
-        reqs
+
+        // Topologically sort so any `Bind(v)` precedes requirements whose dynamic
+        // multiplicity references `v`, breaking ties by (Exact, Bind, Wildcard).
+        let n = reqs.len();
+        if n <= 1 {
+            return reqs;
+        }
+        let tier = |p: &TokenPattern| match p {
+            TokenPattern::Exact(_) => 0u8,
+            TokenPattern::Bind(_) => 1u8,
+            TokenPattern::Wildcard => 2u8,
+        };
+        let mut binders: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, req) in reqs.iter().enumerate() {
+            if let TokenPattern::Bind(var) = &req.pattern {
+                binders.entry(var.clone()).or_default().push(i);
+            }
+        }
+        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut indegree = vec![0usize; n];
+        for (i, req) in reqs.iter().enumerate() {
+            let mut refs = BTreeSet::new();
+            collect_expr_refs(&req.mult_expr, &mut refs);
+            for var in refs {
+                if let Some(srcs) = binders.get(&var)
+                    && let Some(&first_src) = srcs.first()
+                    && first_src != i
+                {
+                    deps[first_src].push(i);
+                    indegree[i] += 1;
+                }
+            }
+        }
+        let mut ready: BTreeSet<(u8, usize, usize, usize)> = BTreeSet::new();
+        for (i, &deg) in indegree.iter().enumerate() {
+            if deg == 0 {
+                ready.insert((tier(&reqs[i].pattern), reqs[i].tr_arc_pos, reqs[i].term_idx, i));
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        let mut placed = vec![false; n];
+        while let Some((_, _, _, cur)) = ready.pop_first() {
+            placed[cur] = true;
+            order.push(cur);
+            for &nxt in &deps[cur] {
+                indegree[nxt] -= 1;
+                if indegree[nxt] == 0 {
+                    ready.insert((
+                        tier(&reqs[nxt].pattern),
+                        reqs[nxt].tr_arc_pos,
+                        reqs[nxt].term_idx,
+                        nxt,
+                    ));
+                }
+            }
+        }
+        if order.len() < n {
+            let mut rem: Vec<usize> = (0..n).filter(|&i| !placed[i]).collect();
+            rem.sort_by_key(|&i| (tier(&reqs[i].pattern), reqs[i].tr_arc_pos, reqs[i].term_idx));
+            order.extend(rem);
+        }
+        let mut slots: Vec<Option<ArcReq>> = reqs.into_iter().map(Some).collect();
+        order.into_iter().map(|i| slots[i].take().unwrap()).collect()
     }
 
     fn insert_with_capacity(
@@ -450,7 +778,10 @@ impl<'a> HigherOrderNetView<'a> {
         }
         let env = Self::overlay_env(&state.vars, &mode.binding);
         let mut next_marking = state.marking.clone();
-        for arc in self.model.net.arcs_of(transition, ArcDir::Input) {
+        for (tr_arc_pos, arc) in self.model.net.arcs_for(transition).enumerate() {
+            if arc.direction != ArcDir::Input {
+                continue;
+            }
             let p_idx = arc.place.index();
             if p_idx >= next_marking.len() {
                 return None;
@@ -458,7 +789,7 @@ impl<'a> HigherOrderNetView<'a> {
             if let Some(data) = &arc.kind.data
                 && !data.input_patterns.is_empty()
             {
-                for term in &data.input_patterns {
+                for (term_idx, term) in data.input_patterns.iter().enumerate() {
                     let mult = Self::eval_mult(&term.multiplicity, &env)?;
                     match &term.pattern {
                         TokenPattern::Exact(val) => {
@@ -473,18 +804,33 @@ impl<'a> HigherOrderNetView<'a> {
                             }
                         }
                         TokenPattern::Wildcard => {
-                            if next_marking.0[p_idx].total_count() < mult {
-                                return None;
-                            }
-                            let snap = next_marking.0[p_idx].clone();
-                            let mut left = mult;
-                            for (val, &cnt) in snap.entries() {
-                                if left == 0 {
-                                    break;
+                            if let Some((_, chosen)) = mode
+                                .wildcard_consumed
+                                .iter()
+                                .find(|(k, _)| *k == (tr_arc_pos, term_idx))
+                            {
+                                if chosen.total_count() != mult {
+                                    return None;
                                 }
-                                let take = cnt.min(left);
-                                let _ = next_marking.0[p_idx].remove(val, take);
-                                left -= take;
+                                for (val, &cnt) in chosen.entries() {
+                                    if !next_marking.0[p_idx].remove(val, cnt) {
+                                        return None;
+                                    }
+                                }
+                            } else {
+                                if next_marking.0[p_idx].total_count() < mult {
+                                    return None;
+                                }
+                                let snap = next_marking.0[p_idx].clone();
+                                let mut left = mult;
+                                for (val, &cnt) in snap.entries() {
+                                    if left == 0 {
+                                        break;
+                                    }
+                                    let take = cnt.min(left);
+                                    let _ = next_marking.0[p_idx].remove(val, take);
+                                    left -= take;
+                                }
                             }
                         }
                     }
@@ -520,7 +866,10 @@ impl<'a> HigherOrderNetView<'a> {
             DataVal::Int(n) if n < lo || n > hi => match self.config.domain_policy {
                 DomainOverflowPolicy::Reject => None,
                 DomainOverflowPolicy::Clamp => Some(DataVal::Int(n.clamp(lo, hi))),
-                DomainOverflowPolicy::Unknown => Some(DataVal::Unknown),
+                DomainOverflowPolicy::Unknown => {
+                    self.domain_widened_to_unknown.set(true);
+                    Some(DataVal::Unknown)
+                }
             },
             other => Some(other),
         }
@@ -542,18 +891,21 @@ impl TransitionSystem for HigherOrderNetView<'_> {
             let reqs = self.collect_requirements(transition.id);
             let mut input_rem = state.marking.0.clone();
             let mut binding = BTreeMap::new();
-            let mut bindings = BTreeSet::new();
-            self.backtrack_requirements(&reqs, 0, state, &mut input_rem, &mut binding, &mut bindings);
+            let mut wildcards = Vec::new();
+            let mut modes = BTreeSet::new();
+            self.backtrack_requirements(
+                transition.id,
+                &reqs,
+                0,
+                state,
+                &mut input_rem,
+                &mut binding,
+                &mut wildcards,
+                &mut modes,
+            );
 
             let mut valid_modes = Vec::new();
-            for cand in bindings {
-                if !self.guards_allow(transition.id, &state.vars, &cand) {
-                    continue;
-                }
-                let mode = FiredMode {
-                    transition: transition.id,
-                    binding: cand,
-                };
+            for mode in modes {
                 if self.fire_action(state, &mode).is_some() {
                     valid_modes.push(mode);
                 }
@@ -596,7 +948,8 @@ impl TransitionSystem for HigherOrderNetView<'_> {
         if !self.check_inhibitors(&state.marking, transition) {
             return None;
         }
-        if !self.guards_allow(transition, &state.vars, &mode.binding) {
+        let guard_res = self.guards_allow(transition, &state.vars, &mode.binding);
+        if guard_res == GuardResult::False {
             return None;
         }
 
@@ -604,7 +957,7 @@ impl TransitionSystem for HigherOrderNetView<'_> {
         let mut next_marking = state.marking.clone();
 
         // 1. Validate reads and consume inputs.
-        for arc in self.model.net.arcs_for(transition) {
+        for (tr_arc_pos, arc) in self.model.net.arcs_for(transition).enumerate() {
             match arc.direction {
                 ArcDir::Input | ArcDir::Read => {
                     let consumes = arc.direction == ArcDir::Input;
@@ -615,7 +968,7 @@ impl TransitionSystem for HigherOrderNetView<'_> {
                     if let Some(data) = &arc.kind.data
                         && !data.input_patterns.is_empty()
                     {
-                        for term in &data.input_patterns {
+                        for (term_idx, term) in data.input_patterns.iter().enumerate() {
                             let mult = Self::eval_mult(&term.multiplicity, &env)?;
                             match &term.pattern {
                                 TokenPattern::Exact(val) => {
@@ -639,18 +992,33 @@ impl TransitionSystem for HigherOrderNetView<'_> {
                                 }
                                 TokenPattern::Wildcard => {
                                     if consumes {
-                                        if next_marking.0[p_idx].total_count() < mult {
-                                            return None;
-                                        }
-                                        let snap = next_marking.0[p_idx].clone();
-                                        let mut left = mult;
-                                        for (val, &cnt) in snap.entries() {
-                                            if left == 0 {
-                                                break;
+                                        if let Some((_, chosen)) = mode
+                                            .wildcard_consumed
+                                            .iter()
+                                            .find(|(k, _)| *k == (tr_arc_pos, term_idx))
+                                        {
+                                            if chosen.total_count() != mult {
+                                                return None;
                                             }
-                                            let take = cnt.min(left);
-                                            let _ = next_marking.0[p_idx].remove(val, take);
-                                            left -= take;
+                                            for (val, &cnt) in chosen.entries() {
+                                                if !next_marking.0[p_idx].remove(val, cnt) {
+                                                    return None;
+                                                }
+                                            }
+                                        } else {
+                                            if next_marking.0[p_idx].total_count() < mult {
+                                                return None;
+                                            }
+                                            let snap = next_marking.0[p_idx].clone();
+                                            let mut left = mult;
+                                            for (val, &cnt) in snap.entries() {
+                                                if left == 0 {
+                                                    break;
+                                                }
+                                                let take = cnt.min(left);
+                                                let _ = next_marking.0[p_idx].remove(val, take);
+                                                left -= take;
+                                            }
                                         }
                                     } else if state.marking[p_idx].total_count() < mult {
                                         return None;
@@ -727,6 +1095,15 @@ impl TransitionSystem for HigherOrderNetView<'_> {
         for (to, moved) in moves {
             let to_idx = to.index();
             for (val, cnt) in moved.entries() {
+                if let Some(sort) = self
+                    .model
+                    .net
+                    .place(to)
+                    .and_then(|p| p.kind.color_sort.as_ref())
+                    && !value_matches_sort(val, sort)
+                {
+                    return None;
+                }
                 if !self.insert_with_capacity(&mut next_marking.0[to_idx], to, val.clone(), *cnt) {
                     return None;
                 }
@@ -770,10 +1147,46 @@ impl TransitionSystem for HigherOrderNetView<'_> {
             }
         }
 
+        if guard_res == GuardResult::Unknown {
+            self.unknown_guard_admitted.set(true);
+        }
         Some(HigherOrderState {
             marking: next_marking,
             vars: next_vars,
         })
+    }
+}
+
+pub(crate) fn apply_ho_diagnostics(
+    backend_id: &'static str,
+    diag: HigherOrderDiagnostics,
+    truncated: &mut bool,
+    degradations: &mut DegradationReport,
+) {
+    if diag.binding_cap_hit {
+        *truncated = true;
+        degradations.record(
+            backend_id,
+            None,
+            ApproximationKind::Incomplete,
+            "max_bindings_per_transition cutoff hit during transition enabling enumeration",
+        );
+    }
+    if diag.unknown_guard_admitted {
+        degradations.record(
+            backend_id,
+            None,
+            ApproximationKind::OverApprox,
+            "one or more transitions fired under GuardResult::Unknown",
+        );
+    }
+    if diag.domain_widened_to_unknown {
+        degradations.record(
+            backend_id,
+            None,
+            ApproximationKind::OverApprox,
+            "DomainOverflowPolicy::Unknown widened an out-of-domain variable update",
+        );
     }
 }
 
@@ -787,7 +1200,11 @@ impl UniversalModel {
         ho.enforce_priority |= self.profiles.has_priority();
         let view = HigherOrderNetView::new(self, ho)?;
         let initial = HigherOrderState::from_model(self)?;
-        Ok(explore_ts(&view, initial, analysis))
+        let mut graph = explore_ts(&view, initial, analysis);
+        if view.diagnostics().binding_cap_hit {
+            graph.truncated = true;
+        }
+        Ok(graph)
     }
 }
 
@@ -811,15 +1228,18 @@ fn format_mode(model: &UniversalModel, mode: &FiredMode) -> BackendTraceStep {
         .net
         .transition(mode.transition)
         .map_or_else(|| format!("t{}", mode.transition.index()), |t| t.name.clone());
-    let external_id = if mode.binding.is_empty() {
+    let external_id = if mode.binding.is_empty() && mode.wildcard_consumed.is_empty() {
         base
     } else {
-        let pairs: Vec<String> = mode
+        let mut parts: Vec<String> = mode
             .binding
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
-        format!("{base}{{{}}}", pairs.join(","))
+        if !mode.wildcard_consumed.is_empty() {
+            parts.push(format!("wildcards={}", mode.wildcard_consumed.len()));
+        }
+        format!("{base}{{{}}}", parts.join(","))
     };
     BackendTraceStep {
         transition: Some(mode.transition),
@@ -1085,12 +1505,12 @@ impl PnBackend for BuiltinHigherOrderBackend {
                     );
                 }
 
-                let graph = match working.explore_timed_higher_order(
-                    &self.analysis,
+                let space = match crate::analysis::tpn::TimedHigherOrderSpace::new(
+                    &working,
                     self.ho,
                     crate::analysis::tpn::NewlyEnabled::Atomic,
                 ) {
-                    Ok(g) => g,
+                    Ok(s) => s,
                     Err(err) => {
                         degradations.record(
                             self.backend_id(),
@@ -1107,6 +1527,31 @@ impl PnBackend for BuiltinHigherOrderBackend {
                         };
                     }
                 };
+                let initial = match space.initial_class() {
+                    Ok(c) => c,
+                    Err(err) => {
+                        degradations.record(
+                            self.backend_id(),
+                            None,
+                            ApproximationKind::Incomplete,
+                            err.to_string(),
+                        );
+                        return BackendResult {
+                            backend: self.backend_id().to_string(),
+                            verdict: BackendVerdict::Unknown,
+                            witness: Vec::new(),
+                            degradations,
+                            summary: err.to_string(),
+                        };
+                    }
+                };
+                let mut graph = explore_ts(&space, initial, &self.analysis);
+                apply_ho_diagnostics(
+                    self.backend_id(),
+                    space.diagnostics(),
+                    &mut graph.truncated,
+                    &mut degradations,
+                );
                 return evaluate_higher_order_query(
                     self.backend_id(),
                     &working,
@@ -1122,8 +1567,10 @@ impl PnBackend for BuiltinHigherOrderBackend {
         let mut degradations = model.degradations.clone();
         degradations.extend(time_deg);
 
-        let graph = match no_time.explore_higher_order(&self.analysis, self.ho) {
-            Ok(g) => g,
+        let mut ho = self.ho;
+        ho.enforce_priority |= no_time.profiles.has_priority();
+        let view = match HigherOrderNetView::new(&no_time, ho) {
+            Ok(v) => v,
             Err(err) => {
                 degradations.record(
                     self.backend_id(),
@@ -1140,6 +1587,31 @@ impl PnBackend for BuiltinHigherOrderBackend {
                 };
             }
         };
+        let initial = match HigherOrderState::from_model(&no_time) {
+            Ok(s) => s,
+            Err(err) => {
+                degradations.record(
+                    self.backend_id(),
+                    None,
+                    ApproximationKind::Incomplete,
+                    err.to_string(),
+                );
+                return BackendResult {
+                    backend: self.backend_id().to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: err.to_string(),
+                };
+            }
+        };
+        let mut graph = explore_ts(&view, initial, &self.analysis);
+        apply_ho_diagnostics(
+            self.backend_id(),
+            view.diagnostics(),
+            &mut graph.truncated,
+            &mut degradations,
+        );
 
         evaluate_higher_order_query(
             self.backend_id(),

@@ -67,19 +67,20 @@ fn color_and_data_profiles_forget_orthogonally() {
     );
 
     // Forget color only: data guards, updates, and init_vars survive.
+    // The opaque `arc_expr` ("x'") has no structured multiplicity, so this records Incomplete.
     let (data_only, color_deg) = model.forget_color();
-    assert_eq!(color_deg.overall_kind(), ApproximationKind::OverApprox);
+    assert_eq!(color_deg.overall_kind(), ApproximationKind::Incomplete);
     assert!(!data_only.profiles.contains(ProfileFlag::Color));
     assert!(data_only.profiles.contains(ProfileFlag::Data));
     assert!(data_only.data_store.has_data());
     assert!(!data_only.initial.0[p0.index()].has_colored_tokens());
     assert!(data_only.net.place(p0).unwrap().kind.color_sort.is_none());
 
-    // Forget to LPN drops both.
+    // Forget to LPN drops both (carries Incomplete from the opaque arc_expr).
     let (lpn, lpn_deg) = model.forget_to_lpn();
     assert!(lpn.profiles.is_lpn_subset());
     assert!(lpn.data_store.is_empty());
-    assert_eq!(lpn_deg.overall_kind(), ApproximationKind::OverApprox);
+    assert_eq!(lpn_deg.overall_kind(), ApproximationKind::Incomplete);
 
     let json = serde_json::to_string(&model).unwrap();
     let decoded: UniversalModel = serde_json::from_str(&json).unwrap();
@@ -157,4 +158,49 @@ fn float_eq_hash_canonicalization_and_kleene_cmp_duality() {
         eval_guard(&BoolExpr::Not(Box::new(bool_lt)), &empty),
         GuardResult::Unknown
     );
+}
+
+#[test]
+fn forget_color_folds_static_multiplicities_and_marks_dynamic_incomplete() {
+    use unipn::InputArcTerm;
+
+    // Colored term with static multiplicity 3 folds cleanly into arc.weight -> OverApprox.
+    let mut sb = UniversalBuilder::new();
+    let sp0 = sb.add_labeled_place("sp0", "SP0", 3);
+    let sp1 = sb.add_labeled_place("sp1", "SP1", 0);
+    let st = sb.add_labeled_transition("st", "st");
+    sb.add_arc(
+        sp0,
+        st,
+        ArcDir::Input,
+        1,
+        unipn::UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm {
+                pattern: unipn::TokenPattern::Exact(DataVal::int(1)),
+                multiplicity: Expr::const_int(3),
+            }],
+            ..Default::default()
+        }),
+    );
+    sb.add_output(st, sp1, 1);
+    let (s_out, s_deg) = sb.build_model().forget_color();
+    assert_eq!(s_out.net.arcs()[0].weight, 3);
+    assert_eq!(s_deg.overall_kind(), ApproximationKind::OverApprox);
+
+    // Dynamic multiplicity cannot be folded -> Incomplete.
+    let mut db = UniversalBuilder::new();
+    let dp0 = db.add_labeled_place("dp0", "DP0", 3);
+    let dt = db.add_labeled_transition("dt", "dt");
+    db.add_arc(
+        dp0,
+        dt,
+        ArcDir::Input,
+        1,
+        unipn::UniversalArc::default().with_data(ArcDataSpec {
+            input_patterns: vec![InputArcTerm::wildcard(Expr::var("k"))],
+            ..Default::default()
+        }),
+    );
+    let (_, d_deg) = db.build_model().forget_color();
+    assert_eq!(d_deg.overall_kind(), ApproximationKind::Incomplete);
 }

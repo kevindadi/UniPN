@@ -13,7 +13,8 @@ use crate::analysis::{
 };
 use crate::net::TransitionId;
 use crate::universal::exec_hlpn::{
-    FiredMode, HigherOrderConfig, HigherOrderError, HigherOrderNetView, HigherOrderState,
+    FiredMode, HigherOrderConfig, HigherOrderDiagnostics, HigherOrderError, HigherOrderNetView,
+    HigherOrderState,
 };
 use crate::universal::interval::Interval;
 use crate::universal::lpn::UniversalModel;
@@ -110,6 +111,11 @@ impl<'a> TimedHigherOrderSpace<'a> {
     pub fn is_firable(&self, class: &HigherOrderStateClass, mode: &FiredMode) -> bool {
         class.domain.is_firable(mode)
     }
+
+    /// Return accumulated soundness diagnostics from the underlying view.
+    pub fn diagnostics(&self) -> HigherOrderDiagnostics {
+        self.view.diagnostics()
+    }
 }
 
 impl TransitionSystem for TimedHigherOrderSpace<'_> {
@@ -171,7 +177,11 @@ pub fn timed_higher_order_graph(
 ) -> Result<ReachabilityGraph<HigherOrderStateClass, FiredMode>, TimedHigherOrderError> {
     let space = TimedHigherOrderSpace::new(model, ho, newly_enabled)?;
     let initial = space.initial_class()?;
-    Ok(explore_ts(&space, initial, analysis))
+    let mut graph = explore_ts(&space, initial, analysis);
+    if space.diagnostics().binding_cap_hit {
+        graph.truncated = true;
+    }
+    Ok(graph)
 }
 
 impl UniversalModel {
