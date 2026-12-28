@@ -2,8 +2,7 @@
 //! (`unipn::analysis::refinement`).
 
 use unipn::{
-    AnalysisConfig, ControlSub, PlaceRoleTag, UniversalBuilder, check_net_refinement,
-    check_stuttering_refinement, explore,
+    AnalysisConfig, UniversalBuilder, check_net_refinement, check_stuttering_refinement, explore,
 };
 
 #[test]
@@ -44,7 +43,7 @@ fn stuttering_and_branch_pruning_pass_simulation() {
     assert!(res.simulation_witness.is_none());
     assert!(res.deadlocked_impl_states.is_empty());
     assert!(!res.spec_has_deadlock);
-    assert!(res.lock_divergences.is_empty());
+    assert!(res.tau_divergences.is_empty());
 }
 
 #[test]
@@ -152,14 +151,14 @@ fn deadlock_and_lock_tau_divergence_detection() {
     assert!(res.simulated);
     assert_eq!(res.deadlocked_impl_states, vec![4]);
     assert!(!res.spec_has_deadlock);
-    assert_eq!(res.lock_divergences.len(), 1);
-    let div = &res.lock_divergences[0];
+    assert_eq!(res.tau_divergences.len(), 1);
+    let div = &res.tau_divergences[0];
     assert_eq!(div.prefix_states, vec![0, 1]);
     assert_eq!(div.prefix_edge_tags, vec![10]);
     assert_eq!(div.cycle_states, vec![1, 2]);
     assert_eq!(div.cycle_edge_tags, vec![11, 12]);
 
-    // When `spec_has_lock_tau_cycle` is true, lock divergences are permitted.
+    // When `spec_has_tau_divergence` is true, divergence cycles are permitted.
     let res_allowed = check_stuttering_refinement(
         6,
         0,
@@ -172,7 +171,7 @@ fn deadlock_and_lock_tau_divergence_detection() {
         |s| s == 1 || s == 2,
         true,
     );
-    assert!(res_allowed.lock_divergences.is_empty());
+    assert!(res_allowed.tau_divergences.is_empty());
 }
 
 #[test]
@@ -180,13 +179,9 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     // Spec net: lock -> unlock
     let mut sb = UniversalBuilder::new();
     let s0 = sb.add_labeled_place("s0", "Start", 1);
-    sb.net_mut().places[s0.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionStart);
     let s1 = sb.add_labeled_place("s1", "Mid", 0);
-    sb.net_mut().places[s1.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
     let s2 = sb.add_labeled_place("s2", "End", 0);
-    sb.net_mut().places[s2.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionEnd);
     let sm = sb.add_labeled_place("m", "Lock", 1);
-    sb.net_mut().places[sm.index()].kind.role = PlaceRoleTag::Resource;
     let st_lock = sb.add_labeled_transition("lock", "lock(0)");
     sb.add_input(s0, st_lock, 1);
     sb.add_input(sm, st_lock, 1);
@@ -205,15 +200,10 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     // Impl net: lock -> tau_work -> unlock
     let mut ib = UniversalBuilder::new();
     let i0 = ib.add_labeled_place("i0", "Start", 1);
-    ib.net_mut().places[i0.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionStart);
     let i1 = ib.add_labeled_place("i1", "Mid1", 0);
-    ib.net_mut().places[i1.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
     let i2 = ib.add_labeled_place("i2", "Mid2", 0);
-    ib.net_mut().places[i2.index()].kind.role = PlaceRoleTag::Control(ControlSub::BasicBlock);
     let i3 = ib.add_labeled_place("i3", "End", 0);
-    ib.net_mut().places[i3.index()].kind.role = PlaceRoleTag::Control(ControlSub::FunctionEnd);
     let im = ib.add_labeled_place("m", "Lock", 1);
-    ib.net_mut().places[im.index()].kind.role = PlaceRoleTag::Resource;
     let it_lock = ib.add_labeled_transition("lock", "lock(0)");
     ib.add_input(i0, it_lock, 1);
     ib.add_input(im, it_lock, 1);
@@ -235,17 +225,17 @@ fn check_net_refinement_wrapper_on_petri_nets() {
     let res = check_net_refinement(
         &impl_graph,
         &spec_graph,
-        |t| impl_model.net.transition(t).and_then(|tr| tr.kind.observable_label().map(str::to_string)),
-        |t| spec_model.net.transition(t).and_then(|tr| tr.kind.observable_label().map(str::to_string)),
-        |m| impl_model.net.is_deadlock(m),
-        |m| spec_model.net.is_deadlock(m),
+        |t| impl_model.net.transition(t).and_then(|tr| tr.observable_label().cloned()),
+        |t| spec_model.net.transition(t).and_then(|tr| tr.observable_label().cloned()),
+        |m| m.tokens(i3) == 0,
+        |m| m.tokens(s2) == 0,
         |m| m.tokens(im) == 0,
         |m| m.tokens(sm) == 0,
     );
 
     assert!(res.simulated);
     assert!(res.deadlocked_impl_states.is_empty());
-    assert!(res.lock_divergences.is_empty());
+    assert!(res.tau_divergences.is_empty());
 }
 
 #[test]

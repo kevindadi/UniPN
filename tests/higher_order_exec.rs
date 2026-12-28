@@ -2,26 +2,17 @@ use std::collections::BTreeMap;
 
 use unipn::{
     AnalysisConfig, ArcDataSpec, ArcDir, BackendVerdict, BoolExpr, BuiltinHigherOrderBackend,
-    CmpOp, ColorSort, ControlSub, DataStoreSpec, DataVal, Expr, HigherOrderConfig, InputArcTerm,
-    Interval, LtlFormula, Op, ParamInterval, ParamSpec, PlaceRoleTag, PnBackend, QuerySpec,
-    SymEndpoint, TimingSpec, TokenBag, TokenOutputTerm, TransitionDataSpec, UniversalArc,
-    UniversalBuilder, UniversalPlace, UniversalTransition, Val, VarUpdate, CtlFormula, check_ctl,
-    check_ltl, check_net_refinement,
+    CmpOp, ColorSort, DataStoreSpec, DataVal, Expr, HigherOrderConfig, InputArcTerm, Interval,
+    LtlFormula, Op, ParamInterval, ParamSpec, PnBackend, QuerySpec, SymEndpoint, TimingSpec,
+    TokenBag, TokenOutputTerm, TransitionDataSpec, UniversalBuilder, Val, VarUpdate, CtlFormula,
+    check_ctl, check_ltl, check_net_refinement,
 };
 
 #[test]
 fn dpn_executes_guards_updates_and_detects_guard_deadlock_exactly() {
     let mut b = UniversalBuilder::new();
-    let active = b.add_marked_place(
-        "active",
-        UniversalPlace::labeled("Active").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let done = b.add_marked_place(
-        "done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let active = b.add_labeled_place("active", "Active", 1);
+    let done = b.add_labeled_place("done", "Done", 0);
     let mut inc_upd = VarUpdate::new();
     inc_upd.insert(
         "x".into(),
@@ -31,27 +22,25 @@ fn dpn_executes_guards_updates_and_detects_guard_deadlock_exactly() {
             rhs: Box::new(Expr::const_int(1)),
         },
     );
-    let t_inc = b.add_transition(
+    let t_inc = b.add_data_transition(
         "inc",
-        UniversalTransition::labeled("inc").with_data(
-            TransitionDataSpec::default()
-                .with_guard(BoolExpr::Cmp {
-                    op: CmpOp::Lt,
-                    lhs: Box::new(Expr::var("x")),
-                    rhs: Box::new(Expr::const_int(3)),
-                })
-                .with_update(inc_upd),
-        ),
-    );
-    let t_finish = b.add_transition(
-        "finish",
-        UniversalTransition::labeled("finish").with_data(TransitionDataSpec::default().with_guard(
-            BoolExpr::Cmp {
-                op: CmpOp::Eq,
+        "inc",
+        TransitionDataSpec::default()
+            .with_guard(BoolExpr::Cmp {
+                op: CmpOp::Lt,
                 lhs: Box::new(Expr::var("x")),
                 rhs: Box::new(Expr::const_int(3)),
-            },
-        )),
+            })
+            .with_update(inc_upd),
+    );
+    let t_finish = b.add_data_transition(
+        "finish",
+        "finish",
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(Expr::var("x")),
+            rhs: Box::new(Expr::const_int(3)),
+        }),
     );
     b.add_input(active, t_inc, 1);
     b.add_output(t_inc, active, 1);
@@ -70,20 +59,24 @@ fn dpn_executes_guards_updates_and_detects_guard_deadlock_exactly() {
     assert_eq!(graph.state_count(), 5);
 
     let backend = BuiltinHigherOrderBackend::default();
-    let dl = backend.verify(&model, &QuerySpec::DeadlockFreedom);
+    let dl = backend.verify_with_deadlock(&model, &QuerySpec::DeadlockFreedom, |s| {
+        s.marking[done].total_count() == 0
+    });
     assert_eq!(dl.verdict, BackendVerdict::Satisfied);
     assert!(dl.degradations.is_exact());
 
     // Now require x == 4 on finish -> guard-induced deadlock caught with trace.
     let mut dead_model = model;
-    dead_model.net.transitions[t_finish.index()].kind.data = Some(
+    dead_model.net.transitions[t_finish.index()].set_data_spec(
         TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
             op: CmpOp::Eq,
             lhs: Box::new(Expr::var("x")),
             rhs: Box::new(Expr::const_int(4)),
         }),
     );
-    let dead_res = backend.verify(&dead_model, &QuerySpec::DeadlockFreedom);
+    let dead_res = backend.verify_with_deadlock(&dead_model, &QuerySpec::DeadlockFreedom, |s| {
+        s.marking[done].total_count() == 0
+    });
     assert_eq!(dead_res.verdict, BackendVerdict::Violated);
     assert_eq!(dead_res.witness.len(), 3);
     assert!(dead_res.degradations.is_exact());
@@ -94,87 +87,81 @@ fn numeric_token_cpn_binds_computes_broadcasts_and_model_checks() {
     let mut b = UniversalBuilder::new();
     let p_a = b.add_bag_place(
         "p_a",
-        UniversalPlace::labeled("A")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int { domain: Some((0, 10)) }),
+        "A".into(),
         TokenBag::from_tokens([DataVal::int(2), DataVal::int(5)]),
     );
-    let p_b = b.add_bag_place(
-        "p_b",
-        UniversalPlace::labeled("B")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int { domain: Some((0, 10)) }),
-        TokenBag::singleton(DataVal::int(3)),
-    );
-    let p_sum = b.add_marked_place(
+    b.place_mut(p_a).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let p_b = b.add_bag_place("p_b", "B".into(), TokenBag::singleton(DataVal::int(3)));
+    b.place_mut(p_b).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let p_sum = b.add_colored_place(
         "p_sum",
-        UniversalPlace::labeled("Sum")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int { domain: Some((0, 20)) }),
+        "Sum",
         0,
+        ColorSort::Int {
+            domain: Some((0, 20)),
+        },
     );
-    let p_done = b.add_marked_place(
-        "p_done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_done = b.add_labeled_place("p_done", "Done", 0);
 
-    let t_add = b.add_transition(
+    let t_add = b.add_data_transition(
         "add",
-        UniversalTransition::labeled("add").with_data(TransitionDataSpec::default().with_guard(
-            BoolExpr::Cmp {
-                op: CmpOp::Gt,
-                lhs: Box::new(Expr::var("x")),
-                rhs: Box::new(Expr::Lit(Val::int(1))),
-            },
-        )),
+        "add",
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Gt,
+            lhs: Box::new(Expr::var("x")),
+            rhs: Box::new(Expr::Lit(Val::int(1))),
+        }),
     );
-    b.add_arc(
+    b.add_data_arc(
         p_a,
         t_add,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_b,
         t_add,
         ArcDir::Read,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("y")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_sum,
         t_add,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::single(Expr::BinOp {
                 op: Op::Add,
                 lhs: Box::new(Expr::var("x")),
                 rhs: Box::new(Expr::var("y")),
             })],
             ..Default::default()
-        }),
+        },
     );
 
     let t_flush = b.add_labeled_transition("flush", "flush");
     b.add_broadcast(p_sum, t_flush, p_done);
-    b.add_arc(
+    b.add_data_arc(
         p_sum,
         t_flush,
         ArcDir::Read,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::wildcard(Expr::const_int(1))],
             ..Default::default()
-        }),
+        },
     );
 
     let model = b.build_model();
@@ -234,16 +221,8 @@ fn numeric_token_cpn_binds_computes_broadcasts_and_model_checks() {
 #[test]
 fn parametric_model_instantiates_into_higher_order_and_timed_verification() {
     let mut b = UniversalBuilder::new();
-    let p_start = b.add_symbolic_place(
-        "start",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        Expr::param("N"),
-    );
-    let p_done = b.add_marked_place(
-        "done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_start = b.add_symbolic_place("start", "Start".into(), Expr::param("N"));
+    let p_done = b.add_labeled_place("done", "Done", 0);
     let t = b.add_timed_transition(
         "step",
         "step",
@@ -299,7 +278,7 @@ fn parametric_model_instantiates_into_higher_order_and_timed_verification() {
 fn clamping_over_capacity_broadcast_matches_universal_net() {
     let mut b = UniversalBuilder::new();
     let target = b.add_bounded_place("target", "Target", 2, 1, unipn::CapacityPolicy::Clamp);
-    let src = b.add_marked_place("src", UniversalPlace::labeled("Src"), 1);
+    let src = b.add_labeled_place("src", "Src", 1);
     let t = b.add_labeled_transition("bcast", "bcast");
     b.add_broadcast(src, t, target);
     let model = b.build_model();
@@ -321,57 +300,47 @@ fn timed_dpn_joint_exploration_beats_separate_abstractions() {
     use unipn::ApproximationKind;
 
     let mut b = UniversalBuilder::new();
-    let p_fast = b.add_marked_place(
-        "p_fast",
-        UniversalPlace::labeled("Fast").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let p_slow = b.add_marked_place(
-        "p_slow",
-        UniversalPlace::labeled("Slow").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let p_done = b.add_marked_place(
-        "p_done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
-    let p_bad = b.add_marked_place(
-        "p_bad",
-        UniversalPlace::labeled("Bad").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_fast = b.add_labeled_place("p_fast", "Fast", 1);
+    let p_slow = b.add_labeled_place("p_slow", "Slow", 1);
+    let p_done = b.add_labeled_place("p_done", "Done", 0);
+    let p_bad = b.add_labeled_place("p_bad", "Bad", 0);
 
     // Fast path fires in [1, 2] and sets data variable `flag = 1`.
     let mut set_flag = VarUpdate::new();
     set_flag.insert("flag".into(), Expr::const_int(1));
-    let t_fast = b.add_transition(
+    let t_fast = b.add_timed_transition(
         "fast",
-        UniversalTransition::labeled("fast")
-            .with_timing(TimingSpec::interval(Interval::closed(1, 2)))
-            .with_data(TransitionDataSpec::default().with_update(set_flag)),
+        "fast",
+        TimingSpec::interval(Interval::closed(1, 2)),
     );
+    b.set_transition_data(t_fast, TransitionDataSpec::default().with_update(set_flag));
     // Slow timeout fires in [5, 6] only while `flag == 0`.
-    let t_bad = b.add_transition(
+    let t_bad = b.add_timed_transition(
         "timeout_bad",
-        UniversalTransition::labeled("timeout_bad")
-            .with_timing(TimingSpec::interval(Interval::closed(5, 6)))
-            .with_data(TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
-                op: CmpOp::Eq,
-                lhs: Box::new(Expr::var("flag")),
-                rhs: Box::new(Expr::const_int(0)),
-            })),
+        "timeout_bad",
+        TimingSpec::interval(Interval::closed(5, 6)),
+    );
+    b.set_transition_data(
+        t_bad,
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(Expr::var("flag")),
+            rhs: Box::new(Expr::const_int(0)),
+        }),
     );
     // Safe completion fires in [5, 6] when `flag == 1`.
-    let t_ok = b.add_transition(
+    let t_ok = b.add_timed_transition(
         "finish_ok",
-        UniversalTransition::labeled("finish_ok")
-            .with_timing(TimingSpec::interval(Interval::closed(5, 6)))
-            .with_data(TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
-                op: CmpOp::Eq,
-                lhs: Box::new(Expr::var("flag")),
-                rhs: Box::new(Expr::const_int(1)),
-            })),
+        "finish_ok",
+        TimingSpec::interval(Interval::closed(5, 6)),
+    );
+    b.set_transition_data(
+        t_ok,
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(Expr::var("flag")),
+            rhs: Box::new(Expr::const_int(1)),
+        }),
     );
 
     b.add_input(p_fast, t_fast, 1);
@@ -397,7 +366,9 @@ fn timed_dpn_joint_exploration_beats_separate_abstractions() {
     assert!(joint.states.iter().any(|sc| sc.state.marking[p_done].total_count() > 0));
 
     let backend = BuiltinHigherOrderBackend::default();
-    let dl = backend.verify(&model, &QuerySpec::DeadlockFreedom);
+    let dl = backend.verify_with_deadlock(&model, &QuerySpec::DeadlockFreedom, |s| {
+        s.marking[p_done].total_count() == 0
+    });
     assert_eq!(dl.verdict, BackendVerdict::Satisfied);
     assert!(dl.degradations.is_exact());
 
@@ -438,44 +409,41 @@ fn timed_cpn_binding_level_clocks_and_intermediate_vs_atomic() {
     let mut b = UniversalBuilder::new();
     let p_in = b.add_bag_place(
         "p_in",
-        UniversalPlace::labeled("In")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int { domain: Some((0, 10)) }),
+        "In".into(),
         TokenBag::from_tokens([DataVal::int(2), DataVal::int(5)]),
     );
-    let p_out = b.add_marked_place(
-        "p_out",
-        UniversalPlace::labeled("Out").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    b.place_mut(p_in).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let p_out = b.add_labeled_place("p_out", "Out", 0);
     let t_proc = b.add_timed_transition(
         "proc",
         "proc",
         TimingSpec::interval(Interval::closed(1, 3)),
     );
-    b.add_arc(
+    b.add_data_arc(
         p_in,
         t_proc,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_out,
         t_proc,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::single(Expr::BinOp {
                 op: Op::Mul,
                 lhs: Box::new(Expr::var("x")),
                 rhs: Box::new(Expr::const_int(2)),
             })],
             ..Default::default()
-        }),
+        },
     );
     let model = b.build_model();
 
@@ -516,9 +484,9 @@ fn timed_cpn_binding_level_clocks_and_intermediate_vs_atomic() {
 
     // Verify Intermediate resets a conflicting transition that re-enables itself via output.
     let mut c = UniversalBuilder::new();
-    let shared = c.add_marked_place("shared", UniversalPlace::labeled("Shared"), 1);
-    let done_a = c.add_marked_place("done_a", UniversalPlace::labeled("DoneA"), 0);
-    let done_b = c.add_marked_place("done_b", UniversalPlace::labeled("DoneB"), 0);
+    let shared = c.add_labeled_place("shared", "Shared", 1);
+    let done_a = c.add_labeled_place("done_a", "DoneA", 0);
+    let done_b = c.add_labeled_place("done_b", "DoneB", 0);
     let ta = c.add_timed_transition("ta", "ta", TimingSpec::interval(Interval::closed(1, 1)));
     let tb = c.add_timed_transition("tb", "tb", TimingSpec::interval(Interval::closed(1, 4)));
     c.add_input(shared, ta, 1);
@@ -574,22 +542,23 @@ fn wildcard_nondeterminism_dynamic_multiplicity_and_broadcast_sort() {
     let mut b = UniversalBuilder::new();
     let p = b.add_bag_place(
         "p",
-        UniversalPlace::labeled("P").with_color_sort(ColorSort::Int {
-            domain: Some((0, 10)),
-        }),
+        "P".into(),
         TokenBag::from_tokens([DataVal::int(1), DataVal::int(2)]),
     );
-    let out = b.add_marked_place("out", UniversalPlace::labeled("Out"), 0);
+    b.place_mut(p).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let out = b.add_labeled_place("out", "Out", 0);
     let t = b.add_labeled_transition("t", "take");
-    b.add_arc(
+    b.add_data_arc(
         p,
         t,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::wildcard(Expr::const_int(1))],
             ..Default::default()
-        }),
+        },
     );
     b.add_output(t, out, 1);
     let g = b
@@ -603,29 +572,26 @@ fn wildcard_nondeterminism_dynamic_multiplicity_and_broadcast_sort() {
     let mut b2 = UniversalBuilder::new();
     let p2 = b2.add_bag_place(
         "p2",
-        UniversalPlace::labeled("P2").with_color_sort(ColorSort::Int {
-            domain: Some((0, 10)),
-        }),
+        "P2".into(),
         TokenBag::from_tokens([DataVal::int(1), DataVal::int(2)]),
     );
-    let done2 = b2.add_marked_place(
-        "done2",
-        UniversalPlace::labeled("Done2").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    b2.place_mut(p2).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let done2 = b2.add_labeled_place("done2", "Done2", 0);
     let t2 = b2.add_labeled_transition("t2", "pair");
-    b2.add_arc(
+    b2.add_data_arc(
         p2,
         t2,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![
                 InputArcTerm::wildcard(Expr::const_int(1)),
                 InputArcTerm::exact(DataVal::int(1)),
             ],
             ..Default::default()
-        }),
+        },
     );
     b2.add_output(t2, done2, 1);
     let g2 = b2
@@ -636,36 +602,33 @@ fn wildcard_nondeterminism_dynamic_multiplicity_and_broadcast_sort() {
 
     // 3. Dynamic multiplicity referencing a variable bound by a LATER arc works regardless of order.
     let mut b3 = UniversalBuilder::new();
-    let pool = b3.add_marked_place("pool", UniversalPlace::labeled("Pool"), 3);
-    let key = b3.add_bag_place(
-        "key",
-        UniversalPlace::labeled("Key").with_color_sort(ColorSort::Int {
-            domain: Some((1, 5)),
-        }),
-        TokenBag::singleton(DataVal::int(2)),
-    );
-    let dst = b3.add_marked_place("dst", UniversalPlace::labeled("Dst"), 0);
+    let pool = b3.add_labeled_place("pool", "Pool", 3);
+    let key = b3.add_bag_place("key", "Key".into(), TokenBag::singleton(DataVal::int(2)));
+    b3.place_mut(key).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((1, 5)),
+    });
+    let dst = b3.add_labeled_place("dst", "Dst", 0);
     let t3 = b3.add_labeled_transition("t3", "dyn_take");
     // Dynamic multiplicity arc added BEFORE the Bind("k") arc!
-    b3.add_arc(
+    b3.add_data_arc(
         pool,
         t3,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::wildcard(Expr::var("k"))],
             ..Default::default()
-        }),
+        },
     );
-    b3.add_arc(
+    b3.add_data_arc(
         key,
         t3,
         ArcDir::Read,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("k")],
             ..Default::default()
-        }),
+        },
     );
     b3.add_output(t3, dst, 1);
     let g3 = b3
@@ -676,19 +639,17 @@ fn wildcard_nondeterminism_dynamic_multiplicity_and_broadcast_sort() {
 
     // 4. Broadcast enforces destination ColorSort.
     let mut b4 = UniversalBuilder::new();
-    let src4 = b4.add_bag_place(
-        "src4",
-        UniversalPlace::labeled("Src4").with_color_sort(ColorSort::Int {
-            domain: Some((0, 10)),
-        }),
-        TokenBag::singleton(DataVal::int(9)),
-    );
-    let dst4 = b4.add_marked_place(
+    let src4 = b4.add_bag_place("src4", "Src4".into(), TokenBag::singleton(DataVal::int(9)));
+    b4.place_mut(src4).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let dst4 = b4.add_colored_place(
         "dst4",
-        UniversalPlace::labeled("Dst4").with_color_sort(ColorSort::Int {
-            domain: Some((0, 5)),
-        }),
+        "Dst4",
         0,
+        ColorSort::Int {
+            domain: Some((0, 5)),
+        },
     );
     let t4 = b4.add_labeled_transition("t4", "bcast_sort");
     b4.add_broadcast(src4, t4, dst4);
@@ -706,31 +667,22 @@ fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
 
     // 1. GuardResult::Unknown (x == 1 && x == 2 with x = Unknown) downgrades to OverApprox.
     let mut ub = UniversalBuilder::new();
-    let p0 = ub.add_marked_place(
-        "p0",
-        UniversalPlace::labeled("P0").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let p1 = ub.add_marked_place(
-        "p1",
-        UniversalPlace::labeled("P1").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
-    let tu = ub.add_transition(
+    let p0 = ub.add_labeled_place("p0", "P0", 1);
+    let p1 = ub.add_labeled_place("p1", "P1", 0);
+    let tu = ub.add_data_transition(
         "tu",
-        UniversalTransition::labeled("tu").with_data(TransitionDataSpec::default().with_guard(
-            BoolExpr::And(
-                Box::new(BoolExpr::Cmp {
-                    op: CmpOp::Eq,
-                    lhs: Box::new(Expr::var("x")),
-                    rhs: Box::new(Expr::const_int(1)),
-                }),
-                Box::new(BoolExpr::Cmp {
-                    op: CmpOp::Eq,
-                    lhs: Box::new(Expr::var("x")),
-                    rhs: Box::new(Expr::const_int(2)),
-                }),
-            ),
+        "tu",
+        TransitionDataSpec::default().with_guard(BoolExpr::And(
+            Box::new(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("x")),
+                rhs: Box::new(Expr::const_int(1)),
+            }),
+            Box::new(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("x")),
+                rhs: Box::new(Expr::const_int(2)),
+            }),
         )),
     );
     ub.add_input(p0, tu, 1);
@@ -751,22 +703,23 @@ fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
     let mut cb = UniversalBuilder::new();
     let src = cb.add_bag_place(
         "src",
-        UniversalPlace::labeled("Src").with_color_sort(ColorSort::Int {
-            domain: Some((0, 10)),
-        }),
+        "Src".into(),
         TokenBag::from_tokens([DataVal::int(1), DataVal::int(2), DataVal::int(3)]),
     );
-    let dst = cb.add_marked_place("dst", UniversalPlace::labeled("Dst"), 0);
+    cb.place_mut(src).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let dst = cb.add_labeled_place("dst", "Dst", 0);
     let tc = cb.add_labeled_transition("tc", "pick");
-    cb.add_arc(
+    cb.add_data_arc(
         src,
         tc,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
     cb.add_output(tc, dst, 1);
     let cap_model = cb.build_model();
@@ -783,21 +736,14 @@ fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
 
     // 3. DomainOverflowPolicy::Clamp stays Exact, while Unknown widens to OverApprox.
     let mut db = UniversalBuilder::new();
-    let dp0 = db.add_marked_place(
-        "dp0",
-        UniversalPlace::labeled("DP0").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let dp1 = db.add_marked_place(
-        "dp1",
-        UniversalPlace::labeled("DP1").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let dp0 = db.add_labeled_place("dp0", "DP0", 1);
+    let dp1 = db.add_labeled_place("dp1", "DP1", 0);
     let mut ovf = VarUpdate::new();
     ovf.insert("y".into(), Expr::const_int(10));
-    let dt = db.add_transition(
+    let dt = db.add_data_transition(
         "dt",
-        UniversalTransition::labeled("dt").with_data(TransitionDataSpec::default().with_update(ovf)),
+        "dt",
+        TransitionDataSpec::default().with_update(ovf),
     );
     db.add_input(dp0, dt, 1);
     db.add_output(dt, dp1, 1);
@@ -813,7 +759,9 @@ fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
             ..HigherOrderConfig::default()
         },
     )
-    .verify(&d_model, &QuerySpec::DeadlockFreedom);
+    .verify_with_deadlock(&d_model, &QuerySpec::DeadlockFreedom, |s| {
+        s.marking[dp1].total_count() == 0
+    });
     assert_eq!(clamp_res.verdict, BackendVerdict::Satisfied);
     assert!(clamp_res.degradations.is_exact());
 
@@ -824,7 +772,9 @@ fn backend_tracks_binding_cap_unknown_guard_and_domain_policies() {
             ..HigherOrderConfig::default()
         },
     )
-    .verify(&d_model, &QuerySpec::DeadlockFreedom);
+    .verify_with_deadlock(&d_model, &QuerySpec::DeadlockFreedom, |s| {
+        s.marking[dp1].total_count() == 0
+    });
     assert_eq!(unk_res.verdict, BackendVerdict::Unknown);
     assert_eq!(unk_res.degradations.overall_kind(), ApproximationKind::OverApprox);
 }

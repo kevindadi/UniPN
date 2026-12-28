@@ -1,39 +1,34 @@
 use unipn::analysis::invariants::{FarkasLimits, InvariantStatus, p_invariant_status, p_semiflows};
 use unipn::{
-    ArcDataSpec, ArcDir, ArcTiming, BackendResult, BackendVerdict, BoolExpr, BugKind,
-    BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CmpOp, CodecError, ColorSort, ControlSub,
-    DataStoreSpec, DataVal, Distribution, Expr, ExternalCodec, Interval, Marking,
-    ObligationReport, OrisCodec, PlaceId, PlaceRoleTag, PnBackend, PnmlCodec, ProfileFlag,
-    QuerySpec, RomeoCodec, StutteringResult, TapaalCodec, TimingSpec, TokenBag, TokenInit,
-    TransitionDataSpec, TransitionId, UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope,
-    UnipnReportEnvelope, UniversalArc, UniversalBuilder, UniversalModel, UniversalNet,
-    UniversalPlace, UniversalTransition, Val, ValidationError, VarUpdate,
+    ArcDataSpec, ArcDir, ArcTiming, BackendResult, BackendVerdict, BoolExpr, BoundedCapacity,
+    BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CmpOp, CodecError, ColorSort, DataStoreSpec,
+    DataVal, Distribution, Expr, ExternalCodec, Interval, Marking, ObligationReport, OrisCodec,
+    PlaceId, PnmlCodec, ProfileFlag, QuerySpec, RomeoCodec, StutteringResult,
+    TapaalCodec, TimingSpec, TokenBag, TokenInit, TransitionDataSpec, TransitionId,
+    UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnJsonEnvelope, UnipnReportEnvelope,
+    UniversalArcExt, UniversalBuilder, UniversalModel, UniversalNet, UniversalPlaceExt,
+    UniversalTransitionExt, Val, ValidationError, VarUpdate,
 };
 
 fn build_full_profile_model() -> UniversalModel {
     let mut b = UniversalBuilder::new();
-    let p0 = b.add_bag_place(
+    let p0 = b.add_place_with(
         "p0",
-        UniversalPlace::labeled("Ready")
-            .with_role(PlaceRoleTag::Control(ControlSub::FunctionStart))
-            .with_color_sort(ColorSort::Int {
-                domain: Some((0, 4)),
-            })
-            .with_capacity(Some(2), CapacityPolicy::Reject),
-        TokenBag::singleton(DataVal::int(0)),
+        "Ready".into(),
+        BoundedCapacity::reject(2),
+        UniversalPlaceExt::default().with_color_sort(ColorSort::Int {
+            domain: Some((0, 4)),
+        }),
+        TokenInit::Bag(TokenBag::singleton(DataVal::int(0))),
     );
-    let p1 = b.add_marked_place(
+    let p1 = b.add_place_with(
         "p1",
-        UniversalPlace::labeled("Wait")
-            .with_role(PlaceRoleTag::Resource)
-            .with_color_sort(ColorSort::Enum(vec!["A".into(), "B".into()])),
-        0,
+        "Wait".into(),
+        BoundedCapacity::unbounded(),
+        UniversalPlaceExt::default().with_color_sort(ColorSort::Enum(vec!["A".into(), "B".into()])),
+        TokenInit::Count(0),
     );
-    let p2 = b.add_marked_place(
-        "p2",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p2 = b.add_labeled_place("p2", "Done", 0);
 
     let guard = BoolExpr::Cmp {
         op: CmpOp::Lt,
@@ -45,7 +40,6 @@ fn build_full_profile_model() -> UniversalModel {
 
     let timing = TimingSpec::interval(Interval::closed(1, 3))
         .with_policy(ClockPolicy::AgeMemory)
-        .with_core(Some(1))
         .with_urgent(true)
         .with_distribution(Distribution::Deterministic { delay: 2.0 });
 
@@ -54,28 +48,36 @@ fn build_full_profile_model() -> UniversalModel {
         .with_guard_expr("x < 3")
         .with_update(update.clone());
 
-    let t0 = b.add_transition(
+    let t0 = b.add_transition_with(
         "t0",
-        UniversalTransition::labeled("step")
-            .with_priority(5)
-            .with_timing(timing)
-            .with_data(data),
+        "step".into(),
+        5,
+        Some(timing),
+        data.guard,
+        data.update,
+        UniversalTransitionExt {
+            guard_expr: data.guard_expr,
+            reads_vars: data.reads_vars,
+            writes_vars: data.writes_vars,
+            metadata: Default::default(),
+            custom: (),
+        },
     );
-    b.add_arc(
+    b.add_arc_with(
         p0,
         t0,
         ArcDir::Input,
         1,
-        UniversalArc::default()
-            .with_timing(ArcTiming::age(Interval::closed(0, 2)))
-            .with_data(ArcDataSpec::guard(guard)),
+        Some(ArcTiming::age(Interval::closed(0, 2))),
+        Some(ArcDataSpec::guard(guard)),
+        UniversalArcExt::default(),
     );
-    b.add_arc(
+    b.add_data_arc(
         p1,
         t0,
         ArcDir::Broadcast { to: p2 },
         1,
-        UniversalArc::default().with_data(ArcDataSpec::arc_expr("1`A")),
+        ArcDataSpec::arc_expr("1`A"),
     );
     b.add_output(t0, p2, 1);
 
@@ -102,12 +104,10 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
     assert_eq!(valid.validate(), Ok(()));
     assert!(valid.validate_all().is_empty());
 
-    // Over-capacity initial marking is intentionally allowed.
     let mut over_cap = UniversalBuilder::new();
     over_cap.add_bounded_place("p", "p", 5, 1, CapacityPolicy::Clamp);
     assert!(over_cap.build_model().validate().is_ok());
 
-    // PlaceIdMismatch
     let mut m = valid.clone();
     m.net.places[0].id = PlaceId(9);
     assert!(
@@ -118,7 +118,6 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
             })
     );
 
-    // TransitionIdMismatch
     let mut m = valid.clone();
     m.net.transitions[0].id = TransitionId(4);
     assert!(
@@ -129,7 +128,6 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
             })
     );
 
-    // MarkingLengthMismatch
     let mut m = valid.clone();
     m.initial = Marking::new(vec![TokenInit::Count(1)]);
     assert!(
@@ -140,25 +138,25 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
             })
     );
 
-    // UnknownArcPlace, UnknownArcTransition, UnknownBroadcastTarget, ZeroArcWeight, InvalidArcTiming
-    let mut bad_net = UniversalNet::new();
-    bad_net.add_place("p0", UniversalPlace::labeled("p0"));
-    bad_net.add_transition("t0", UniversalTransition::labeled("t0"));
-    bad_net.add_arc(PlaceId(7), TransitionId(0), ArcDir::Input, 1, UniversalArc::default());
-    bad_net.add_arc(PlaceId(0), TransitionId(8), ArcDir::Output, 1, UniversalArc::default());
+    let mut bad_net: UniversalNet = UniversalNet::new();
+    bad_net.add_place("p0");
+    bad_net.add_transition("t0");
+    bad_net.add_arc(PlaceId(7), TransitionId(0), ArcDir::Input, 1);
+    bad_net.add_arc(PlaceId(0), TransitionId(8), ArcDir::Output, 1);
     bad_net.add_arc(
         PlaceId(0),
         TransitionId(0),
         ArcDir::Broadcast { to: PlaceId(9) },
         0,
-        UniversalArc::default(),
     );
-    bad_net.add_arc(
+    bad_net.add_arc_with(
         PlaceId(0),
         TransitionId(0),
         ArcDir::Read,
         0,
-        UniversalArc::default().with_timing(ArcTiming::age(Interval::right_open(2, 2))),
+        Some(ArcTiming::age(Interval::right_open(2, 2))),
+        None,
+        UniversalArcExt::default(),
     );
     let bad = UniversalModel::new(bad_net, Marking::new(vec![TokenInit::Count(0)]));
     let errs = bad.validate_all();
@@ -180,17 +178,15 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
     assert!(errs.contains(&ValidationError::ZeroArcWeight { arc_index: 3 }));
     assert!(errs.contains(&ValidationError::InvalidArcTiming { arc_index: 3 }));
 
-    // InvalidPlaceColorSort
     let mut m = valid.clone();
-    m.net.places[0].kind.color_sort = Some(ColorSort::Enum(vec![]));
+    m.net.places[0].ext.color_sort = Some(ColorSort::Enum(vec![]));
     assert!(
         m.validate_all()
             .contains(&ValidationError::InvalidPlaceColorSort { place: PlaceId(0) })
     );
 
-    // InvalidTransitionTiming
     let mut m = valid.clone();
-    m.net.transitions[0].kind.timing = Some(TimingSpec::interval(Interval::right_open(3, 3)));
+    m.net.transitions[0].timing = Some(TimingSpec::interval(Interval::right_open(3, 3)));
     assert!(
         m.validate_all().iter().any(|e| matches!(
             e,
@@ -201,7 +197,6 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
         ))
     );
 
-    // InvalidDataDomain
     let mut m = valid.clone();
     m.data_store.domains.insert("bad".into(), (5, 2));
     assert!(
@@ -213,7 +208,6 @@ fn validate_accepts_full_profile_model_and_reports_every_error_variant() {
             })
     );
 
-    // InvalidParamSort & UnknownSymbolicCapacityPlace
     let mut m = valid;
     m.param_spec
         .declare("bad_p", ColorSort::Enum(vec![]), None);
@@ -256,22 +250,26 @@ fn report_envelope_round_trips_analysis_results() {
     b.add_input(p1, t1, 1);
     let model = b.build_model();
 
-    let backend_res = BuiltinLpnBackend::default().verify(&model, &QuerySpec::DeadlockFreedom);
-    let env = UnipnReportEnvelope::new("backend", backend_res.clone());
+    let backend_res = BuiltinLpnBackend::default().verify_with_deadlock(
+        &model,
+        &QuerySpec::DeadlockFreedom,
+        |m| m.tokens(p0) > 0 || m.tokens(p1) > 0,
+    );
+    let env = UnipnReportEnvelope::new("backend", backend_res);
     assert_eq!(env.schema, UNIPN_REPORT_SCHEMA);
     let raw = serde_json::to_string(&env).unwrap();
     let back: UnipnReportEnvelope<BackendResult> = serde_json::from_str(&raw).unwrap();
     assert_eq!(back, env);
     assert_eq!(back.payload.verdict, BackendVerdict::Satisfied);
 
-    let ob = ObligationReport {
+    let ob: ObligationReport<String> = ObligationReport {
         ok: true,
         inconclusive: false,
-        checks_run: vec![BugKind::Deadlock],
+        checked: 1,
         violations: vec![],
     };
     let ob_env = UnipnReportEnvelope::new("obligations", ob);
-    let ob_back: UnipnReportEnvelope<ObligationReport> =
+    let ob_back: UnipnReportEnvelope<ObligationReport<String>> =
         serde_json::from_str(&serde_json::to_string(&ob_env).unwrap()).unwrap();
     assert_eq!(ob_back, ob_env);
 
@@ -280,7 +278,7 @@ fn report_envelope_round_trips_analysis_results() {
         simulation_witness: None,
         deadlocked_impl_states: vec![],
         spec_has_deadlock: false,
-        lock_divergences: vec![],
+        tau_divergences: vec![],
     };
     let stut_env = UnipnReportEnvelope::new("refinement", stut);
     let stut_back: UnipnReportEnvelope<StutteringResult<String>> =
@@ -310,7 +308,6 @@ fn report_envelope_round_trips_analysis_results() {
         serde_json::from_str(&serde_json::to_string(&status_env).unwrap()).unwrap();
     assert_eq!(status_back, status_env);
 
-    // Ensure UnipnJsonEnvelope schema constant is usable even without feature `json`.
     let model_env = UnipnJsonEnvelope::new(model);
     assert_eq!(model_env.schema, UNIPN_MODEL_SCHEMA);
 }
@@ -323,7 +320,13 @@ fn json_codec_lossless_round_trip_and_rejection_cases() {
     let codec = JsonCodec;
     let model = build_full_profile_model();
     assert_eq!(codec.format_id(), "json");
-    assert_eq!(codec.native_profiles(), ProfileFlag::ALL.iter().copied().fold(UnipnProfile::default(), |acc, f| acc | f));
+    assert_eq!(
+        codec.native_profiles(),
+        ProfileFlag::ALL
+            .iter()
+            .copied()
+            .fold(UnipnProfile::default(), |acc, f| acc | f)
+    );
 
     let (json, export_map, export_deg) = codec.export(&model).unwrap();
     assert!(export_deg.is_exact());
@@ -334,20 +337,17 @@ fn json_codec_lossless_round_trip_and_rejection_cases() {
     assert_eq!(imported, model);
     assert_eq!(export_map, import_map);
 
-    // Wrong schema version rejected.
     let bad_schema = json.replace(UNIPN_MODEL_SCHEMA, "unipn-model/99");
     assert!(matches!(
         codec.import(&bad_schema),
         Err(CodecError::ParseError { format: "json", .. })
     ));
 
-    // Malformed JSON rejected.
     assert!(matches!(
         codec.import("{not valid json"),
         Err(CodecError::ParseError { format: "json", .. })
     ));
 
-    // Invalid model rejected on export.
     let mut bad_export = model.clone();
     bad_export.initial = Marking::new(vec![]);
     assert!(matches!(
@@ -355,7 +355,6 @@ fn json_codec_lossless_round_trip_and_rejection_cases() {
         Err(CodecError::InvalidModel { .. })
     ));
 
-    // Structurally corrupt model rejected on import.
     let mut corrupt = model;
     corrupt.initial = Marking::new(vec![TokenInit::Count(1)]);
     let corrupt_json = serde_json::to_string(&UnipnJsonEnvelope::new(corrupt)).unwrap();

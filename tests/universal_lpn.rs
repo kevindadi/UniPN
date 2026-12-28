@@ -2,15 +2,14 @@ use std::collections::{BTreeSet, VecDeque};
 
 use unipn::analysis::invariants::{FarkasLimits, p_semiflows};
 use unipn::{
-    AnalysisConfig, ApproximationKind, CapacityPolicy, ControlSub, CtlFormula, Marking, Net,
-    NetLike, PlaceRoleTag, ProfileFlag, Semantics, UnipnProfile, UniversalBuilder,
-    UniversalModel, UniversalNet, UniversalPlace, check_ctl, check_stuttering_refinement, explore,
-    find_deadlocks,
+    AnalysisConfig, ApproximationKind, CapacityPolicy, CtlFormula, Marking, Net, NetLike,
+    ProfileFlag, PtSchema, Semantics, UnipnProfile, UniversalBuilder, UniversalModel, UniversalNet,
+    check_ctl, check_stuttering_refinement, explore, find_deadlocks,
 };
 use unipn::net::ArcDir;
 
 fn manual_plain_pt_reachable(
-    net: &Net<(), (), ()>,
+    net: &Net<PtSchema>,
     initial: &Marking,
 ) -> (BTreeSet<Vec<usize>>, usize) {
     let mut visited = BTreeSet::new();
@@ -42,22 +41,22 @@ fn manual_plain_pt_reachable(
 
 #[test]
 fn plain_pt_from_conversion_matches_structural_semantics() {
-    let mut net: Net<(), (), ()> = Net::new();
-    let p_in = net.add_place("in", ());
-    let p_guard = net.add_place("guard", ());
-    let p_block = net.add_place("block", ());
-    let p_acc = net.add_place("acc", ());
-    let p_out = net.add_place("out", ());
+    let mut net: Net<PtSchema> = Net::new();
+    let p_in = net.add_place("in");
+    let p_guard = net.add_place("guard");
+    let p_block = net.add_place("block");
+    let p_acc = net.add_place("acc");
+    let p_out = net.add_place("out");
 
-    let t_step = net.add_transition("step", ());
-    let t_clear = net.add_transition("clear", ());
+    let t_step = net.add_transition("step");
+    let t_clear = net.add_transition("clear");
 
-    net.add_arc(p_in, t_step, ArcDir::Input, 2, ());
-    net.add_arc(p_guard, t_step, ArcDir::Read, 1, ());
-    net.add_arc(p_block, t_step, ArcDir::Inhibitor, 1, ());
-    net.add_arc(p_out, t_step, ArcDir::Output, 1, ());
-    net.add_arc(p_acc, t_step, ArcDir::Reset, 1, ());
-    net.add_arc(p_out, t_clear, ArcDir::Input, 1, ());
+    net.add_arc(p_in, t_step, ArcDir::Input, 2);
+    net.add_arc(p_guard, t_step, ArcDir::Read, 1);
+    net.add_arc(p_block, t_step, ArcDir::Inhibitor, 1);
+    net.add_arc(p_out, t_step, ArcDir::Output, 1);
+    net.add_arc(p_acc, t_step, ArcDir::Reset, 1);
+    net.add_arc(p_out, t_clear, ArcDir::Input, 1);
 
     let initial = Marking::new(vec![4, 1, 0, 2, 0]);
     let (expected_states, expected_edges) = manual_plain_pt_reachable(&net, &initial);
@@ -153,17 +152,9 @@ fn reset_and_broadcast_run_in_phase1_and_duplicate_broadcast_source_is_rejected(
 #[test]
 fn universal_lpn_reject_capacity_and_priority_view() {
     let mut b = UniversalBuilder::new();
-    let start = b.add_marked_place(
-        "start",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
+    let start = b.add_labeled_place("start", "Start", 1);
     let full = b.add_bounded_place("full", "Full", 1, 1, CapacityPolicy::Reject);
-    let end = b.add_marked_place(
-        "end",
-        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let end = b.add_labeled_place("end", "End", 0);
     let t_high = b.add_priority_transition("t_high", "blocked_high", 10);
     let t_low = b.add_priority_transition("t_low", "allowed_low", 1);
     b.add_input(start, t_high, 1);
@@ -180,27 +171,19 @@ fn universal_lpn_reject_capacity_and_priority_view() {
     assert_eq!(pview.enabled(&init), vec![t_low]);
 
     let graph = explore(&pview, init, &AnalysisConfig::default());
-    assert!(find_deadlocks(&graph, |m| model.net.is_deadlock(m)).is_empty());
+    assert!(find_deadlocks(&graph, |m| m.tokens(end) == 0).is_empty());
 
     let (relaxed, step) = model.forget_priorities();
     assert_eq!(step.overall_kind(), ApproximationKind::OverApprox);
     assert!(!relaxed.profiles.contains(ProfileFlag::Priority));
-    assert_eq!(relaxed.net.transitions[t_high.index()].kind.priority, 0);
+    assert_eq!(relaxed.net.transitions[t_high.index()].priority, 0);
 }
 
 #[test]
 fn universal_lpn_supports_invariants_ctl_refinement_and_serde() {
     let mut b = UniversalBuilder::new();
-    let p0 = b.add_marked_place(
-        "p0",
-        UniversalPlace::labeled("Ready").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
-    let p1 = b.add_marked_place(
-        "p1",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p0 = b.add_labeled_place("p0", "Ready", 1);
+    let p1 = b.add_labeled_place("p1", "Done", 0);
     let t0 = b.add_labeled_transition("t0", "go");
     b.add_input(p0, t0, 1);
     b.add_output(t0, p1, 1);
@@ -234,8 +217,8 @@ fn universal_lpn_supports_invariants_ctl_refinement_and_serde() {
         graph.state_count(),
         0,
         &abs_edges,
-        |s| model.net.is_deadlock(&graph.states[s]),
-        |s| model.net.is_deadlock(&graph.states[s]),
+        |s| graph.states[s].tokens(p1) == 0,
+        |s| graph.states[s].tokens(p1) == 0,
         |_| false,
         false,
     );

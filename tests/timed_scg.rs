@@ -4,10 +4,7 @@ use unipn::analysis::tpn::{
     DisablingPolicy, FiringPolicy, MultiServerConfig, NewlyEnabled, Servers, TpnSemantics,
     state_class_graph,
 };
-use unipn::{
-    AnalysisConfig, ControlSub, Interval, PlaceRoleTag, TimingSpec, UniversalBuilder,
-    UniversalPlace, find_deadlocks,
-};
+use unipn::{AnalysisConfig, Interval, TimingSpec, UniversalBuilder, find_deadlocks};
 
 #[test]
 fn closed_and_open_intervals_distinguish_reachability() {
@@ -50,26 +47,10 @@ fn closed_and_open_intervals_distinguish_reachability() {
 #[test]
 fn timed_deadlock_and_multi_server_semantics_run_on_universal_net() {
     let mut b = UniversalBuilder::new();
-    let start = b.add_marked_place(
-        "start",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        2,
-    );
-    let mid = b.add_marked_place(
-        "mid",
-        UniversalPlace::labeled("Mid").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        0,
-    );
-    let end = b.add_marked_place(
-        "end",
-        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
-    let mtx = b.add_marked_place(
-        "mtx",
-        UniversalPlace::labeled("Lock").with_role(PlaceRoleTag::Resource),
-        0,
-    );
+    let start = b.add_labeled_place("start", "Start", 2);
+    let mid = b.add_labeled_place("mid", "Mid", 0);
+    let end = b.add_labeled_place("end", "End", 0);
+    let mtx = b.add_labeled_place("mtx", "Lock", 0);
     let t_enter = b.add_timed_transition("enter", "enter", TimingSpec::interval(Interval::closed(1, 2)));
     let t_block = b.add_timed_transition("block", "block", TimingSpec::interval(Interval::closed(0, 1)));
     b.add_input(start, t_enter, 1);
@@ -93,7 +74,7 @@ fn timed_deadlock_and_multi_server_semantics_run_on_universal_net() {
         &AnalysisConfig::default(),
     )
     .unwrap();
-    let deadlocks = find_deadlocks(&graph, |sc| model.net.is_deadlock(&sc.marking));
+    let deadlocks = find_deadlocks(&graph, |sc| sc.marking.tokens(end) == 0);
     assert!(!deadlocks.is_empty());
 
     // Truncation guard for unbounded growth.
@@ -273,17 +254,9 @@ fn multi_server_reset_inhibitor_capacity_and_skeleton_stripping() {
 
     // 2. CapacityPolicy::Reject must not create a phantom time-lock blocking another transition.
     let mut cb = UniversalBuilder::new();
-    let start = cb.add_marked_place(
-        "start",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
+    let start = cb.add_labeled_place("start", "Start", 1);
     let full = cb.add_bounded_place("full", "Full", 1, 1, CapacityPolicy::Reject);
-    let end = cb.add_marked_place(
-        "end",
-        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let end = cb.add_labeled_place("end", "End", 0);
     let t_blocked = cb.add_timed_transition("blocked", "blocked", TimingSpec::interval(Interval::closed(0, 1)));
     let t_ok = cb.add_timed_transition("ok", "ok", TimingSpec::interval(Interval::closed(2, 3)));
     cb.add_input(start, t_blocked, 1);
@@ -299,7 +272,7 @@ fn multi_server_reset_inhibitor_capacity_and_skeleton_stripping() {
     )
     .unwrap();
     assert!(cap_scg.states.iter().any(|sc| sc.marking.tokens(end) == 1));
-    assert!(find_deadlocks(&cap_scg, |sc| cap_model.net.is_deadlock(&sc.marking)).is_empty());
+    assert!(find_deadlocks(&cap_scg, |sc| sc.marking.tokens(end) == 0).is_empty());
 
     // 3. Intermediate memory must account for Reset before Output.
     let mut ib = UniversalBuilder::new();
@@ -351,17 +324,17 @@ fn multi_server_reset_inhibitor_capacity_and_skeleton_stripping() {
     sb.add_broadcast(sp0, st, sp1);
     let (skel, skel_deg) = sb.build_model().to_timed_skeleton();
     assert!(!skel_deg.is_exact());
-    assert!(skel.net.places.iter().all(|p| p.kind.capacity.is_none()));
+    assert!(skel.net.places.iter().all(|p| p.capacity.limit.is_none()));
     assert!(
         skel.net
             .transitions
             .iter()
-            .all(|t| t.kind.timing.as_ref().is_none_or(|ts| !ts.urgent))
+            .all(|t| t.timing.as_ref().is_none_or(|ts| !ts.urgent))
     );
     assert!(
         skel.net
             .arcs()
             .iter()
-            .all(|a| a.kind.timing.is_none() && !matches!(a.direction, ArcDir::Broadcast { .. }))
+            .all(|a| a.timing.is_none() && !matches!(a.direction, ArcDir::Broadcast { .. }))
     );
 }

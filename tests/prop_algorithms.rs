@@ -360,8 +360,8 @@ proptest! {
         let ho_set: BTreeSet<unipn::Marking> = ho.states.iter().map(|s| s.count_marking()).collect();
         prop_assert_eq!(ho_set, disc_set);
 
-        let disc_dead = !unipn::find_deadlocks(&disc, |m| model.net.is_deadlock(m)).is_empty();
-        let ho_dead = !unipn::find_deadlocks(&ho, |s| model.net.is_deadlock(&s.marking)).is_empty();
+        let disc_dead = !unipn::find_deadlocks(&disc, |_| true).is_empty();
+        let ho_dead = !unipn::find_deadlocks(&ho, |_| true).is_empty();
         prop_assert_eq!(ho_dead, disc_dead);
     }
 
@@ -373,8 +373,8 @@ proptest! {
         span in 0i64..=3,
     ) {
         let mut b = unipn::UniversalBuilder::new();
-        let p0 = b.add_symbolic_place("p0", unipn::UniversalPlace::labeled("P0"), unipn::Expr::param("N"));
-        let p1 = b.add_marked_place("p1", unipn::UniversalPlace::labeled("P1"), 0);
+        let p0 = b.add_symbolic_place("p0", "P0".into(), unipn::Expr::param("N"));
+        let p1 = b.add_labeled_place("p1", "P1", 0);
         let t = b.add_timed_transition(
             "t0",
             "step",
@@ -386,15 +386,15 @@ proptest! {
                 },
             ),
         );
-        b.add_arc(
+        b.add_data_arc(
             p0,
             t,
             unipn::ArcDir::Input,
             1,
-            unipn::UniversalArc::default().with_data(unipn::ArcDataSpec {
+            unipn::ArcDataSpec {
                 input_patterns: vec![unipn::InputArcTerm::wildcard(unipn::Expr::param("k"))],
                 ..Default::default()
-            }),
+            },
         );
         b.add_output(t, p1, 1);
 
@@ -483,7 +483,7 @@ mod timed_props {
                 return Ok(());
             }
             let disc_markings: BTreeSet<Marking> = discrete.states.iter().cloned().collect();
-            let disc_dead = !find_deadlocks(&discrete, |m| model.net.is_deadlock(m)).is_empty();
+            let disc_dead = !find_deadlocks(&discrete, |_| true).is_empty();
 
             for newly_enabled in [NewlyEnabled::Atomic, NewlyEnabled::Intermediate] {
                 let sem = TpnSemantics {
@@ -498,7 +498,7 @@ mod timed_props {
                 }
                 let scg_markings: BTreeSet<Marking> =
                     scg.states.iter().map(|c| c.marking.clone()).collect();
-                let scg_dead = !find_deadlocks(&scg, |c| model.net.is_deadlock(&c.marking)).is_empty();
+                let scg_dead = !find_deadlocks(&scg, |_| true).is_empty();
                 prop_assert_eq!(scg_markings, disc_markings.clone());
                 prop_assert_eq!(scg_dead, disc_dead);
             }
@@ -576,8 +576,8 @@ mod timed_props {
                     scg.states.iter().map(|c| c.marking.clone()).collect();
                 let ho_markings: BTreeSet<Marking> =
                     ho.states.iter().map(|c| c.state.count_marking()).collect();
-                let scg_dead = !find_deadlocks(&scg, |c| model.net.is_deadlock(&c.marking)).is_empty();
-                let ho_dead = !find_deadlocks(&ho, |c| model.net.is_deadlock(&c.state.marking)).is_empty();
+                let scg_dead = !find_deadlocks(&scg, |_| true).is_empty();
+                let ho_dead = !find_deadlocks(&ho, |_| true).is_empty();
                 prop_assert_eq!(ho_markings, scg_markings);
                 prop_assert_eq!(ho_dead, scg_dead);
             }

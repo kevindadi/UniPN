@@ -5,20 +5,19 @@ use serde::{Deserialize, Serialize};
 use unipn::{
     AnalysisConfig, ArcDataSpec, BackendVerdict, BoundAction, BuiltinExplorer,
     BuiltinHigherOrderBackend, BuiltinLpnBackend, BuiltinPastLtlChecker, CapacityClampEvent,
-    CapacityPolicy, ColorSort, ControlSub, CountMarkingMut, CountMarkingView, DataStoreSpec,
-    DataVal, DataVarIndependence, DomainOverflowPolicy, DuplicateSilentTransitionRule,
-    ExecutionMode, Expr, ExternalCodec, FairnessConstraint, FairnessExpr, FiredMode,
-    FnStepAtomEvaluator, FnStopCondition, GenericUniversalBuilder, HigherOrderConfig,
-    HigherOrderNetView, HigherOrderState, IndependenceAmpleSelector, IndependenceRelation,
-    InputArcTerm, LinearProgram, LinearSolution, LinearSolver, LolaCodec, LtlFormula, Marking,
-    NodeLabel, ObservableTransitionSystem, PInvariantProver, PastLtlChecker, PastLtlFormula,
-    PlaceId, PlaceRoleTag, PnBackend, PnmlCodec, PorExplorer, PorPreservation, PreservedSet,
-    PriorityIndependence, QuerySpec, ReductionPipeline, StateEquationVerdict, StateExplorer,
-    StateGraph, StepDiagnostic, StructuralArcIndependence, StructuralProperty, StructuralProver,
-    StructuralVerdict, TinaCodec, TokenAlgebra, TokenBag, TokenInit, TokenOutputTerm, TokenStore,
-    TransitionDataSpec, UnionIndependence, UniversalBuilder, UniversalPlace, UniversalTransition,
-    Val, VarUpdate, check_ltl_graph, check_state_equation_reachability, compute_sccs_in,
-    explore_ts_with_stop,
+    CapacityPolicy, ColorSort, CountMarkingMut, CountMarkingView, DataStoreSpec, DataVal,
+    DataVarIndependence, DomainOverflowPolicy, DuplicateSilentTransitionRule, ExecutionMode, Expr,
+    ExternalCodec, FairnessConstraint, FairnessExpr, FiredMode, FnStepAtomEvaluator,
+    FnStopCondition, GenericUniversalBuilder, HigherOrderConfig, HigherOrderNetView,
+    HigherOrderState, IndependenceAmpleSelector, IndependenceRelation, InputArcTerm,
+    LinearProgram, LinearSolution, LinearSolver, LolaCodec, LtlFormula, Marking, NodeLabel,
+    ObservableTransitionSystem, PInvariantProver, PastLtlChecker, PastLtlFormula, PlaceId,
+    PnBackend, PnmlCodec, PorExplorer, PorPreservation, PreservedSet, PriorityIndependence,
+    QuerySpec, ReductionPipeline, StateEquationVerdict, StateExplorer, StateGraph, StepDiagnostic,
+    StructuralArcIndependence, StructuralProperty, StructuralProver, StructuralVerdict, TinaCodec,
+    TokenAlgebra, TokenBag, TokenInit, TokenOutputTerm, TokenStore, TransitionDataSpec,
+    UnionIndependence, UniversalBuilder, Val, VarUpdate, check_ltl_graph,
+    check_state_equation_reachability, compute_sccs_in, explore_ts_with_stop,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,24 +105,18 @@ fn marking_views_token_algebra_and_symbolic_semiflow_sum() {
 
     // 2. CountMarkingView & CountMarkingMut on custom bit-packed marking
     let mut b = UniversalBuilder::new();
-    let p_ctrl = b.add_marked_place(
-        "ctrl",
-        UniversalPlace::labeled("c").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let p_end = b.add_marked_place(
-        "end",
-        UniversalPlace::labeled("e").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_ctrl = b.add_labeled_place("ctrl", "c", 1);
+    let p_end = b.add_labeled_place("end", "e", 0);
     let m = b.build_model();
 
     let mut bm = BitMarking(0, 2);
     bm.set_tokens(p_ctrl, 1);
-    assert!(m.net.is_deadlock_view(&bm));
+    assert_eq!(bm.tokens_opt(p_ctrl), Some(1));
+    assert!(!bm.is_empty_at(p_ctrl));
     bm.set_tokens(p_ctrl, 0);
     bm.set_tokens(p_end, 1);
-    assert!(!m.net.is_deadlock_view(&bm));
+    assert!(bm.is_empty_at(p_ctrl));
+    assert_eq!(bm.tokens_opt(p_end), Some(1));
 
     // TokenStore trait works on Marking<TokenInit>
     assert_eq!(m.initial.len(), 2);
@@ -137,8 +130,8 @@ fn marking_views_token_algebra_and_symbolic_semiflow_sum() {
 
     // 4. Symbolic P-semiflow sum preserves symbolic parameter expressions
     let mut sb = UniversalBuilder::new();
-    let sp0 = sb.add_symbolic_place("p0", UniversalPlace::labeled("p0"), Expr::param("N"));
-    let sp1 = sb.add_marked_place("p1", UniversalPlace::labeled("p1"), 2);
+    let sp0 = sb.add_symbolic_place("p0", "p0".into(), Expr::param("N"));
+    let sp1 = sb.add_labeled_place("p1", "p1", 2);
     let st = sb.add_labeled_transition("t", "move");
     sb.add_input(sp0, st, 1);
     sb.add_output(st, sp1, 1);
@@ -178,15 +171,16 @@ fn observable_transition_system_captures_clamp_and_higher_order_events() {
     let hp1 = hb.add_bounded_place("hp1", "hp1", 1, 1, CapacityPolicy::Clamp);
     let mut upd = VarUpdate::new();
     upd.insert("x".into(), Expr::const_int(99));
-    let ht = hb.add_transition(
+    let ht = hb.add_data_transition(
         "ht",
-        UniversalTransition::labeled("bump").with_data(TransitionDataSpec {
+        "bump",
+        TransitionDataSpec {
             guard: None,
             guard_expr: None,
             update: Some(upd),
             reads_vars: Vec::new(),
             writes_vars: vec!["x".into()],
-        }),
+        },
     );
     hb.add_input(hp0, ht, 1);
     hb.add_output(ht, hp1, 1);
@@ -220,37 +214,39 @@ fn generic_labels_codecs_backends_and_execution_mode_dispatch() {
     let mut b = GenericUniversalBuilder::<CustomPlaceLabel, CustomTransLabel>::new();
     let p0 = b.add_marked_place(
         "p0",
-        UniversalPlace::with_label(CustomPlaceLabel {
+        CustomPlaceLabel {
             tag: "ready".into(),
             kind: 1,
-        })
-        .with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
+        },
         1,
     );
     let p1 = b.add_marked_place(
         "p1",
-        UniversalPlace::with_label(CustomPlaceLabel {
+        CustomPlaceLabel {
             tag: "done".into(),
             kind: 2,
-        })
-        .with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
+        },
         0,
     );
-    let t = b.add_transition(
-        "step",
-        UniversalTransition::with_label(CustomTransLabel { op: "run".into() }),
-    );
+    let t = b.add_transition_labeled("step", CustomTransLabel { op: "run".into() });
     b.add_input(p0, t, 1);
     b.add_output(t, p1, 1);
     let model = b.build_model();
 
     assert_eq!(model.recommended_execution_mode(), ExecutionMode::DiscreteLpn);
 
-    // Zero-copy PnBackend::verify_labeled on both built-in backends.
-    let lpn_res = BuiltinLpnBackend::default().verify_labeled(&model, &QuerySpec::DeadlockFreedom);
+    // Zero-copy PnBackend::verify_with_deadlock on both built-in backends.
+    let lpn_res = BuiltinLpnBackend::default().verify_with_deadlock(
+        &model,
+        &QuerySpec::DeadlockFreedom,
+        |m| m.tokens(p1) == 0,
+    );
     assert_eq!(lpn_res.verdict, BackendVerdict::Satisfied);
-    let ho_res =
-        BuiltinHigherOrderBackend::default().verify_labeled(&model, &QuerySpec::DeadlockFreedom);
+    let ho_res = BuiltinHigherOrderBackend::default().verify_with_deadlock(
+        &model,
+        &QuerySpec::DeadlockFreedom,
+        |s| s.marking[p1].total_count() == 0,
+    );
     assert_eq!(ho_res.verdict, BackendVerdict::Satisfied);
 
     // Extended QuerySpec variants return Unsupported cleanly on LPN backend.
@@ -272,10 +268,10 @@ fn generic_labels_codecs_backends_and_execution_mode_dispatch() {
         let (json_text, _, deg) = unipn::JsonCodec.export_typed(&model).unwrap();
         assert!(deg.is_exact());
         let (decoded, _, _) = unipn::JsonCodec
-            .import_typed::<CustomPlaceLabel, CustomTransLabel>(&json_text)
+            .import_typed::<CustomPlaceLabel, CustomTransLabel, (), (), ()>(&json_text)
             .unwrap();
-        assert_eq!(decoded.net.places[0].kind.label.kind, 1);
-        assert_eq!(decoded.net.transitions[0].kind.label.op, "run");
+        assert_eq!(decoded.net.places[0].label.kind, 1);
+        assert_eq!(decoded.net.transitions[0].label.op, "run");
     }
 
     // Pluggable explorer dispatch helpers.
@@ -385,19 +381,21 @@ fn polymorphic_por_independence_and_profile_aware_reduction_pipeline() {
     // Ensure UnionIndependence trait object is sound on DataVar conflict.
     let mut db = UniversalBuilder::new();
     let dp0 = db.add_labeled_place("dp0", "dp0", 1);
-    let dt0 = db.add_transition(
+    let dt0 = db.add_data_transition(
         "dt0",
-        UniversalTransition::labeled("w1").with_data(TransitionDataSpec {
+        "w1",
+        TransitionDataSpec {
             writes_vars: vec!["shared".into()],
             ..Default::default()
-        }),
+        },
     );
-    let dt1 = db.add_transition(
+    let dt1 = db.add_data_transition(
         "dt1",
-        UniversalTransition::labeled("r1").with_data(TransitionDataSpec {
+        "r1",
+        TransitionDataSpec {
             reads_vars: vec!["shared".into()],
             ..Default::default()
-        }),
+        },
     );
     db.add_input(dp0, dt0, 1);
     db.add_input(dp0, dt1, 1);
@@ -564,25 +562,25 @@ fn linear_solver_trait_and_p_invariant_prover_work_across_profiles() {
     let cp0 = cb.add_colored_place("cp0", "cp0", 1, ColorSort::Int { domain: None });
     let cp1 = cb.add_colored_place("cp1", "cp1", 0, ColorSort::Int { domain: None });
     let ct = cb.add_labeled_transition("ct", "move");
-    cb.add_arc(
+    cb.add_data_arc(
         cp0,
         ct,
         unipn::ArcDir::Input,
         1,
-        unipn::UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
-    cb.add_arc(
+    cb.add_data_arc(
         cp1,
         ct,
         unipn::ArcDir::Output,
         1,
-        unipn::UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::single(Expr::var("x"))],
             ..Default::default()
-        }),
+        },
     );
     let cmodel = cb.build_model();
     assert!(matches!(

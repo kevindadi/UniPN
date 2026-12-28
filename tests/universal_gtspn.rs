@@ -99,7 +99,6 @@ fn forget_stochastic_timing_priorities_and_to_timed_skeleton() {
         "exp",
         TimingSpec::interval(Interval::closed(1, 3))
             .with_policy(ClockPolicy::AgeMemory)
-            .with_core(Some(2))
             .with_urgent(true),
     );
     b.add_timed_input(p0, t_imm, 1, Interval::closed(0, 2));
@@ -115,7 +114,7 @@ fn forget_stochastic_timing_priorities_and_to_timed_skeleton() {
 
     let (no_stoch, stoch_deg) = model.forget_stochastic();
     assert!(!no_stoch.profiles.contains(ProfileFlag::Stochastic));
-    assert_eq!(no_stoch.net.transitions[t_imm.index()].kind.priority, 5);
+    assert_eq!(no_stoch.net.transitions[t_imm.index()].priority, 5);
     assert_eq!(stoch_deg.overall_kind(), ApproximationKind::OverApprox);
 
     let (timed_skel, skel_deg) = model.to_timed_skeleton();
@@ -124,7 +123,6 @@ fn forget_stochastic_timing_priorities_and_to_timed_skeleton() {
     assert!(!timed_skel.profiles.contains(ProfileFlag::Priority));
     assert_eq!(skel_deg.overall_kind(), ApproximationKind::Incomplete);
     assert!(skel_deg.entries.iter().any(|e| e.detail.contains("AgeMemory")));
-    assert!(skel_deg.entries.iter().any(|e| e.detail.contains("core")));
     assert!(skel_deg.entries.iter().any(|e| e.detail.contains("broadcast")));
 
     let (untimed, untimed_deg) = model.forget_timing();
@@ -134,10 +132,9 @@ fn forget_stochastic_timing_priorities_and_to_timed_skeleton() {
     assert!(untimed.profiles.is_lpn_subset());
 
     let (no_prio, _) = model.forget_priorities();
-    assert_eq!(no_prio.net.transitions[t_imm.index()].kind.priority, 0);
+    assert_eq!(no_prio.net.transitions[t_imm.index()].priority, 0);
     assert_eq!(
         no_prio.net.transitions[t_imm.index()]
-            .kind
             .timing
             .as_ref()
             .unwrap()
@@ -152,7 +149,7 @@ fn forget_stochastic_timing_priorities_and_to_timed_skeleton() {
     let decoded: UniversalModel = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, model);
     assert_eq!(
-        decoded.net.arcs()[0].kind.timing,
+        decoded.net.arcs()[0].timing,
         Some(ArcTiming::age(Interval::closed(0, 2)))
     );
     assert_eq!(

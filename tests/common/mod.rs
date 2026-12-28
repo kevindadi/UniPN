@@ -3,10 +3,9 @@
 use proptest::prelude::*;
 use unipn::{
     ArcDataSpec, ArcDir, ArcTiming, BoolExpr, CapacityPolicy, ClockPolicy, CmpOp, ColorSort,
-    ConcreteVal, ControlSub, DataStoreSpec, DataVal, Distribution, Expr, Interval, Op,
-    PlaceRoleTag, TimingSpec, TokenBag, TokenInit, TransitionDataSpec, UniversalArc,
-    UniversalBuilder, UniversalModel, UniversalPlace, UniversalTransition, UpperBound, Val,
-    VarUpdate,
+    ConcreteVal, DataStoreSpec, DataVal, Distribution, Expr, Interval, Op, TimingSpec, TokenBag,
+    TokenInit, TransitionDataSpec, UniversalArcExt, UniversalBuilder, UniversalModel, UpperBound,
+    Val, VarUpdate,
 };
 
 pub fn arb_interval() -> impl Strategy<Value = Interval> {
@@ -238,7 +237,12 @@ fn arb_arc_list(
     })
 }
 
-fn apply_raw_arc(b: &mut UniversalBuilder, places: &[unipn::PlaceId], trs: &[unipn::TransitionId], raw: &RawArc, arc_kind: UniversalArc) {
+fn apply_raw_arc(
+    b: &mut UniversalBuilder,
+    places: &[unipn::PlaceId],
+    trs: &[unipn::TransitionId],
+    raw: &RawArc,
+) {
     let p = places[raw.place_idx];
     let t = trs[raw.tr_idx];
     let dir = match raw.dir_tag {
@@ -256,14 +260,14 @@ fn apply_raw_arc(b: &mut UniversalBuilder, places: &[unipn::PlaceId], trs: &[uni
     } else {
         raw.weight
     };
-    b.add_arc(p, t, dir, w, arc_kind);
+    b.add_arc_with(p, t, dir, w, None, None, UniversalArcExt::default());
 }
 
 pub fn arb_discrete_lpn_model() -> impl Strategy<Value = UniversalModel> {
     (2usize..=5, 1usize..=4)
         .prop_flat_map(|(np, nt)| {
             let places = prop::collection::vec(
-                (0usize..=3, prop::option::of(1usize..=3), any::<bool>(), 0u8..=3),
+                (0usize..=3, prop::option::of(1usize..=3), any::<bool>()),
                 np,
             );
             let trs = prop::collection::vec(-2i32..=2, nt);
@@ -273,30 +277,30 @@ pub fn arb_discrete_lpn_model() -> impl Strategy<Value = UniversalModel> {
         .prop_map(|(_, _, places_spec, trs_spec, arcs_spec)| {
             let mut b = UniversalBuilder::new();
             let mut places = Vec::with_capacity(places_spec.len());
-            for (i, (tokens, cap, clamp, role_tag)) in places_spec.into_iter().enumerate() {
-                let role = match role_tag {
-                    0 => PlaceRoleTag::Generic,
-                    1 => PlaceRoleTag::Control(ControlSub::BasicBlock),
-                    2 => PlaceRoleTag::Control(ControlSub::FunctionEnd),
-                    _ => PlaceRoleTag::Resource,
-                };
+            for (i, (tokens, cap, clamp)) in places_spec.into_iter().enumerate() {
                 let policy = if clamp {
                     CapacityPolicy::Clamp
                 } else {
                     CapacityPolicy::Reject
                 };
-                let kind = UniversalPlace::labeled(format!("P{i}"))
-                    .with_role(role)
-                    .with_capacity(cap, policy);
-                places.push(b.add_marked_place(format!("p{i}"), kind, tokens));
+                if let Some(limit) = cap {
+                    places.push(b.add_bounded_place(
+                        format!("p{i}"),
+                        format!("P{i}"),
+                        tokens,
+                        limit,
+                        policy,
+                    ));
+                } else {
+                    places.push(b.add_labeled_place(format!("p{i}"), format!("P{i}"), tokens));
+                }
             }
             let mut trs = Vec::with_capacity(trs_spec.len());
             for (i, prio) in trs_spec.into_iter().enumerate() {
-                let kind = UniversalTransition::labeled(format!("T{i}")).with_priority(prio);
-                trs.push(b.add_transition(format!("t{i}"), kind));
+                trs.push(b.add_priority_transition(format!("t{i}"), format!("T{i}"), prio));
             }
             for raw in &arcs_spec {
-                apply_raw_arc(&mut b, &places, &trs, raw, UniversalArc::default());
+                apply_raw_arc(&mut b, &places, &trs, raw);
             }
             b.build_model()
         })
@@ -313,11 +317,7 @@ pub fn arb_timed_skeleton_model() -> impl Strategy<Value = UniversalModel> {
             let mut b = UniversalBuilder::new();
             let mut places = Vec::with_capacity(tokens.len());
             for (i, tok) in tokens.into_iter().enumerate() {
-                places.push(b.add_marked_place(
-                    format!("p{i}"),
-                    UniversalPlace::labeled(format!("P{i}")),
-                    tok,
-                ));
+                places.push(b.add_labeled_place(format!("p{i}"), format!("P{i}"), tok));
             }
             let mut trs = Vec::with_capacity(nt);
             for i in 0..nt {
@@ -329,7 +329,7 @@ pub fn arb_timed_skeleton_model() -> impl Strategy<Value = UniversalModel> {
                 trs.push(b.add_timed_transition(format!("t{i}"), format!("T{i}"), timing));
             }
             for raw in &arcs_spec {
-                apply_raw_arc(&mut b, &places, &trs, raw, UniversalArc::default());
+                apply_raw_arc(&mut b, &places, &trs, raw);
             }
             b.build_model()
         })
@@ -345,7 +345,6 @@ pub fn arb_full_universal_model() -> impl Strategy<Value = UniversalModel> {
             prop::option::of((
                 arb_interval(),
                 arb_clock_policy(),
-                prop::option::of(-1i32..=2),
                 any::<bool>(),
                 prop::option::of(arb_finite_distribution()),
             )),
@@ -366,18 +365,17 @@ pub fn arb_full_universal_model() -> impl Strategy<Value = UniversalModel> {
             |(mut model, sorts, timings, t_data, a_timing, a_expr, init_vars, init_toks)| {
                 let (mut places, mut trs, mut arcs) = model.net.into_parts();
                 for (p, sort) in places.iter_mut().zip(sorts) {
-                    p.kind.color_sort = sort;
+                    p.ext.color_sort = sort;
                 }
                 for ((t, timing_opt), data_opt) in trs.iter_mut().zip(timings).zip(t_data) {
-                    if let Some((iv, policy, core, urgent, dist)) = timing_opt {
+                    if let Some((iv, policy, urgent, dist)) = timing_opt {
                         let mut ts = TimingSpec::interval(iv)
                             .with_policy(policy)
-                            .with_core(core)
                             .with_urgent(urgent);
                         if let Some(d) = dist {
                             ts = ts.with_distribution(d);
                         }
-                        t.kind.timing = Some(ts);
+                        t.timing = Some(ts);
                     }
                     if let Some((g_opt, upd_opt)) = data_opt {
                         let mut spec = TransitionDataSpec {
@@ -390,16 +388,16 @@ pub fn arb_full_universal_model() -> impl Strategy<Value = UniversalModel> {
                             spec.update = Some(map);
                         }
                         if !spec.is_empty() {
-                            t.kind.data = Some(spec);
+                            t.set_data_spec(spec);
                         }
                     }
                 }
                 for ((arc, age_opt), expr_opt) in arcs.iter_mut().zip(a_timing).zip(a_expr) {
                     if let Some(iv) = age_opt {
-                        arc.kind.timing = Some(ArcTiming::age(iv));
+                        arc.timing = Some(ArcTiming::age(iv));
                     }
                     if let Some(expr) = expr_opt {
-                        arc.kind.data = Some(ArcDataSpec::arc_expr(expr));
+                        arc.inscription = Some(ArcDataSpec::arc_expr(expr));
                     }
                 }
                 model.net = unipn::UniversalNet::from_parts(places, trs, arcs);

@@ -1,6 +1,6 @@
 //! Integration tests for CTL and LTL model checking (`unipn::analysis::temporal`).
 
-use unipn::{ControlSub, PlaceRoleTag, UniversalBuilder, UniversalPlace};
+use unipn::UniversalBuilder;
 use unipn::analysis::temporal::{
     CtlFormula, FairnessConstraint, LtlFormula, check_ctl, check_ctl_graph, check_ltl,
     check_ltl_graph, explain_ctl, explain_ltl,
@@ -532,26 +532,10 @@ fn ltl_non_vacuity_and_explanations() {
 #[test]
 fn check_ctl_and_ltl_wrappers_on_petri_net() {
     let mut b = UniversalBuilder::new();
-    let start = b.add_marked_place(
-        "start",
-        UniversalPlace::labeled("start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
-    let mid = b.add_marked_place(
-        "mid",
-        UniversalPlace::labeled("mid").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        0,
-    );
-    let end = b.add_marked_place(
-        "end",
-        UniversalPlace::labeled("end").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
-    let lock = b.add_marked_place(
-        "mtx",
-        UniversalPlace::labeled("mtx").with_role(PlaceRoleTag::Resource),
-        1,
-    );
+    let start = b.add_labeled_place("start", "start", 1);
+    let mid = b.add_labeled_place("mid", "mid", 0);
+    let end = b.add_labeled_place("end", "end", 0);
+    let lock = b.add_labeled_place("mtx", "mtx", 1);
 
     let t_acq = b.add_labeled_transition("acquire", "lock(0)");
     b.add_input(start, t_acq, 1);

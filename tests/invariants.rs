@@ -7,17 +7,15 @@ use unipn::analysis::invariants::{
     p_semiflows_within, t_semiflows,
 };
 use unipn::analysis::{AnalysisConfig, NetLike, explore};
-use unipn::net::{ControlSub, Net, PlaceCapacity, PlaceId};
-use unipn::{
-    CapacityPolicy, Marking, PlaceRoleTag, UniversalBuilder, UniversalNet, UniversalPlace,
-};
+use unipn::net::{Net, NetSchema, PlaceCapacity, PlaceId};
+use unipn::{CapacityPolicy, Marking, UniversalBuilder, UniversalNet};
 
 fn limits() -> FarkasLimits {
     FarkasLimits::default()
 }
 
 /// `yᵀ·C = 0` and `C·x = 0`, straight from the incidence matrix.
-fn assert_semiflow_definitions<PK, TK, AK>(net: &Net<PK, TK, AK>) {
+fn assert_semiflow_definitions<S: NetSchema>(net: &Net<S>) {
     let c = net.incidence_matrix();
     for y in p_semiflows(net, limits()).unwrap() {
         for t in net.transition_ids() {
@@ -43,15 +41,16 @@ fn assert_semiflow_definitions<PK, TK, AK>(net: &Net<PK, TK, AK>) {
 
 /// Every reachable marking has the same `yᵀ·M` for every semiflow `p_invariant_status`
 /// calls an invariant. Returns the statuses so tests can also assert on them.
-fn assert_invariants_hold<N, PK, TK, AK>(
+fn assert_invariants_hold<N, S>(
     net: &N,
-    as_net: &Net<PK, TK, AK>,
+    as_net: &Net<S>,
     initial: N::State,
     marking_of: impl Fn(&N::State) -> &Marking,
 ) -> Vec<(PSemiflow, InvariantStatus)>
 where
     N: NetLike,
-    PK: PlaceCapacity,
+    S: NetSchema,
+    S::Capacity: PlaceCapacity,
 {
     let m0 = marking_of(&initial).clone();
     let graph = explore(
@@ -449,23 +448,22 @@ fn clamping_breaks_an_invariant_the_bound_cannot_prove() {
 
 #[test]
 fn universal_model_p_invariant_status_guards_non_uniform_colored_arcs() {
-    use unipn::{ArcDataSpec, ArcDir, Expr, TokenOutputTerm, UniversalArc};
+    use unipn::{ArcDataSpec, ArcDir, Expr, TokenOutputTerm};
 
     let mut b = UniversalBuilder::new();
     let p = b.add_labeled_place("p", "P", 1);
     let q = b.add_labeled_place("q", "Q", 0);
     let t = b.add_labeled_transition("t", "t");
     b.add_input(p, t, 1);
-    // Structural arc.weight = 1, but colored output_terms produces 3 tokens!
-    b.add_arc(
+    b.add_data_arc(
         q,
         t,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::unit_multiplicity(Expr::const_int(3))],
             ..Default::default()
-        }),
+        },
     );
     let model = b.build_model();
     let flows = p_semiflows(&model.net, FarkasLimits::default()).unwrap();
@@ -478,21 +476,14 @@ fn universal_model_p_invariant_status_guards_non_uniform_colored_arcs() {
 
 fn mutex_net(lock_capacity: Option<usize>) -> (UniversalNet, Marking) {
     let mut b = UniversalBuilder::new();
-    let lock_kind = UniversalPlace::labeled("lock")
-        .with_role(PlaceRoleTag::Resource)
-        .with_capacity(lock_capacity, CapacityPolicy::Clamp);
-    let lock = b.add_marked_place("lock", lock_kind, 1);
+    let lock = if let Some(cap) = lock_capacity {
+        b.add_bounded_place("lock", "lock", 1, cap, CapacityPolicy::Clamp)
+    } else {
+        b.add_labeled_place("lock", "lock", 1)
+    };
     for i in 0..2 {
-        let idle = b.add_marked_place(
-            format!("idle{i}"),
-            UniversalPlace::labeled("idle").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-            1,
-        );
-        let crit = b.add_marked_place(
-            format!("crit{i}"),
-            UniversalPlace::labeled("crit").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-            0,
-        );
+        let idle = b.add_labeled_place(format!("idle{i}"), "idle", 1);
+        let crit = b.add_labeled_place(format!("crit{i}"), "crit", 0);
         let enter = b.add_labeled_transition(format!("enter{i}"), "lock");
         b.add_input(idle, enter, 1);
         b.add_input(lock, enter, 1);
@@ -555,35 +546,14 @@ fn a_rejecting_net_holds_an_invariant_the_conservative_check_cannot_prove() {
 
 fn lock_order() -> (UniversalNet, Marking) {
     let mut b = UniversalBuilder::new();
-    let x = b.add_marked_place(
-        "x",
-        UniversalPlace::labeled("x").with_role(PlaceRoleTag::Resource),
-        1,
-    );
-    let y = b.add_marked_place(
-        "y",
-        UniversalPlace::labeled("y").with_role(PlaceRoleTag::Resource),
-        1,
-    );
+    let x = b.add_labeled_place("x", "resource", 1);
+    let y = b.add_labeled_place("y", "resource", 1);
     for (name, first, second) in [("a", x, y), ("b", y, x)] {
-        let subs = [
-            ControlSub::FunctionStart,
-            ControlSub::BasicBlock,
-            ControlSub::BasicBlock,
-            ControlSub::FunctionEnd,
-        ];
-        let at: Vec<PlaceId> = subs
+        let tags = ["start", "inner", "inner", "end"];
+        let at: Vec<PlaceId> = tags
             .iter()
             .enumerate()
-            .map(|(i, &sub)| {
-                let tok = usize::from(i == 0);
-                b.add_marked_place(
-                    format!("{name}{i}"),
-                    UniversalPlace::labeled(format!("{name}{i}"))
-                        .with_role(PlaceRoleTag::Control(sub)),
-                    tok,
-                )
-            })
+            .map(|(i, &tag)| b.add_labeled_place(format!("{name}{i}"), tag, usize::from(i == 0)))
             .collect();
         let steps = [(0, Some(first)), (1, Some(second)), (2, None)];
         for (i, takes) in steps {
@@ -612,12 +582,7 @@ fn restricting_to_resources_and_inner_control_points_finds_one_law_per_lock() {
 
     let inner = p_semiflows_within(
         &net,
-        |p| {
-            !matches!(
-                p.kind.role,
-                PlaceRoleTag::Control(ControlSub::FunctionStart | ControlSub::FunctionEnd)
-            )
-        },
+        |p| !matches!(p.label.as_str(), "start" | "end"),
         limits(),
     )
     .unwrap();
@@ -629,8 +594,8 @@ fn restricting_to_resources_and_inner_control_points_finds_one_law_per_lock() {
             .expect("every lock is covered");
         assert!(
             law.support()
-                .any(|p| matches!(net.place(p).unwrap().kind.role, PlaceRoleTag::Control(_))),
-            "and its law involves the control points that hold it"
+                .any(|p| net.place(p).unwrap().label == "inner"),
+            "and its law involves the inner places that hold it"
         );
         assert_eq!(p_invariant_status(&net, law, &initial), InvariantStatus::Holds);
         assert!(all.contains(law), "a restricted semiflow is a semiflow of the net");

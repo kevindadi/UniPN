@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use unipn::{
     ApproximationKind, ArcTiming, BackendResult, BackendTraceStep, BackendVerdict,
-    BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CodecError, ControlSub, DegradationReport,
-    Distribution, ExternalCodec, IdMap, Interval, LolaCodec, OrisCodec, PlaceRoleTag, PnBackend,
-    PnmlCodec, ProfileFlag, QuerySpec, RomeoCodec, TapaalCodec, TinaCodec, TimingSpec,
-    UniversalBuilder, UniversalPlace, UpperBound,
+    BuiltinLpnBackend, CapacityPolicy, ClockPolicy, CodecError, DegradationReport, Distribution,
+    ExternalCodec, IdMap, Interval, LolaCodec, OrisCodec, PnBackend, PnmlCodec, ProfileFlag,
+    QuerySpec, RomeoCodec, TapaalCodec, TinaCodec, TimingSpec, UniversalBuilder, UpperBound,
 };
 
 #[test]
@@ -33,7 +32,7 @@ fn pnml_codec_round_trip_with_extended_arcs_and_degradation() {
     assert_eq!(imported.net.num_places(), 4);
     assert_eq!(imported.net.num_transitions(), 1);
     assert_eq!(imported.initial.tokens(import_map.place_id(id_map.place_ext(p0).unwrap()).unwrap()), 2);
-    assert_eq!(imported.net.place(p0).unwrap().kind.label, "a < b & \"c\"");
+    assert_eq!(imported.net.place(p0).unwrap().label, "a < b & \"c\"");
     assert_eq!(imported.net.arcs().len(), 5);
     assert!(imported.profiles.contains(ProfileFlag::ExtendedArcs));
 
@@ -76,15 +75,15 @@ fn tina_codec_round_trip_with_dense_intervals_and_extended_arcs() {
     assert_eq!(imported.net.num_places(), 4);
     assert_eq!(imported.net.num_transitions(), 3);
     assert_eq!(
-        imported.net.transition(t0).unwrap().kind.timing.as_ref().unwrap().interval,
+        imported.net.transition(t0).unwrap().timing.as_ref().unwrap().interval,
         Interval::closed(1, 5)
     );
     assert_eq!(
-        imported.net.transition(t1).unwrap().kind.timing.as_ref().unwrap().interval,
+        imported.net.transition(t1).unwrap().timing.as_ref().unwrap().interval,
         Interval::left_open(0, 3)
     );
     assert_eq!(
-        imported.net.transition(t2).unwrap().kind.timing.as_ref().unwrap().interval,
+        imported.net.transition(t2).unwrap().timing.as_ref().unwrap().interval,
         Interval::unbounded(2)
     );
     assert_eq!(imported.net.arcs().len(), 7);
@@ -147,7 +146,7 @@ fn romeo_codec_round_trip_with_stopwatch_priority_and_infinity() {
     })
     .with_policy(ClockPolicy::AgeMemory);
     let t0 = builder.add_timed_transition("t0", "work", timing);
-    builder.net_mut().transitions[t0.index()].kind.priority = 7;
+    builder.transition_mut(t0).unwrap().priority = 7;
     builder.add_input(p0, t0, 1);
     builder.add_read(p0, t0, 1);
     builder.add_inhibitor(p2, t0, 1);
@@ -162,7 +161,7 @@ fn romeo_codec_round_trip_with_stopwatch_priority_and_infinity() {
 
     let (imported, _, import_deg) = codec.import(&xml).unwrap();
     assert!(import_deg.is_exact());
-    let it0 = &imported.net.transition(t0).unwrap().kind;
+    let it0 = imported.net.transition(t0).unwrap();
     assert_eq!(it0.priority, 7);
     assert_eq!(it0.timing.as_ref().unwrap().policy, ClockPolicy::AgeMemory);
     assert_eq!(
@@ -197,13 +196,13 @@ fn tapaal_codec_round_trip_with_arc_age_intervals_and_urgency() {
 
     let (imported, _, import_deg) = codec.import(&xml).unwrap();
     assert!(import_deg.is_exact());
-    assert!(imported.net.transition(t0).unwrap().kind.timing.as_ref().unwrap().urgent);
+    assert!(imported.net.transition(t0).unwrap().timing.as_ref().unwrap().urgent);
     assert!(
         imported
             .net
             .arcs()
             .iter()
-            .any(|a| a.kind.timing == Some(ArcTiming::age(Interval::closed(1, 4))))
+            .any(|a| a.timing == Some(ArcTiming::age(Interval::closed(1, 4))))
     );
 
     // Transition firing interval + stochastic must be explicitly degraded.
@@ -282,7 +281,7 @@ fn oris_codec_round_trip_preserves_all_seven_distributions_and_clock_policies() 
     let (imported, _, import_deg) = codec.import(&xml).unwrap();
     assert!(import_deg.is_exact());
     for (i, (dist, policy)) in dists.iter().enumerate() {
-        let ts = imported.net.transitions[i].kind.timing.as_ref().unwrap();
+        let ts = imported.net.transitions[i].timing.as_ref().unwrap();
         assert_eq!(ts.policy, *policy);
         assert_eq!(ts.distribution.as_ref(), Some(dist));
     }
@@ -294,11 +293,7 @@ fn builtin_lpn_backend_verifies_exact_and_guards_over_approx_soundness() {
 
     // 1. Exact LPN with a reachable deadlock.
     let mut b_dead = UniversalBuilder::new();
-    let start = b_dead.add_marked_place(
-        "start",
-        UniversalPlace::labeled("BB").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
+    let start = b_dead.add_labeled_place("start", "BB", 1);
     let full = b_dead.add_bounded_place("full", "Full", 1, 1, CapacityPolicy::Reject);
     let t_dead = b_dead.add_labeled_transition("t_dead", "enter");
     b_dead.add_input(start, t_dead, 1);
@@ -306,24 +301,20 @@ fn builtin_lpn_backend_verifies_exact_and_guards_over_approx_soundness() {
     let dead_res = backend.verify(&b_dead.build_model(), &QuerySpec::DeadlockFreedom);
     assert_eq!(dead_res.verdict, BackendVerdict::Violated);
 
-    // 2. Exact LPN terminating cleanly on FunctionEnd.
+    // 2. Exact LPN terminating cleanly on caller-designated terminal place `e`.
     let mut b_ok = UniversalBuilder::new();
-    let s = b_ok.add_marked_place(
-        "s",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
-    let e = b_ok.add_marked_place(
-        "e",
-        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let s = b_ok.add_labeled_place("s", "Start", 1);
+    let e = b_ok.add_labeled_place("e", "End", 0);
     let t_ok = b_ok.add_labeled_transition("t_ok", "finish");
     b_ok.add_input(s, t_ok, 1);
     b_ok.add_output(t_ok, e, 1);
     let ok_model = b_ok.build_model();
     assert_eq!(
-        backend.verify(&ok_model, &QuerySpec::DeadlockFreedom).verdict,
+        backend
+            .verify_with_deadlock(&ok_model, &QuerySpec::DeadlockFreedom, |m| {
+                m.tokens(e) == 0
+            })
+            .verdict,
         BackendVerdict::Satisfied
     );
     let reach_ok = backend.verify(
@@ -334,18 +325,11 @@ fn builtin_lpn_backend_verifies_exact_and_guards_over_approx_soundness() {
     );
     assert_eq!(reach_ok.verdict, BackendVerdict::Satisfied);
 
-    // 3. Explicit BasicBlock sink is a deadlock, while FunctionEnd and Generic sinks remain terminal.
+    // 3. Default deadlock check treats any blocked state as a deadlock; a caller
+    //    predicate exempts designated terminal places.
     let mut b_sink = UniversalBuilder::new();
-    let s_bb = b_sink.add_marked_place(
-        "s_bb",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
-    let wait_sink = b_sink.add_marked_place(
-        "wait_sink",
-        UniversalPlace::labeled("Wait").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        0,
-    );
+    let s_bb = b_sink.add_labeled_place("s_bb", "Start", 1);
+    let wait_sink = b_sink.add_labeled_place("wait_sink", "Wait", 0);
     let t_enter = b_sink.add_labeled_transition("t_enter", "wait");
     b_sink.add_input(s_bb, t_enter, 1);
     b_sink.add_output(t_enter, wait_sink, 1);
@@ -356,15 +340,12 @@ fn builtin_lpn_backend_verifies_exact_and_guards_over_approx_soundness() {
     );
 
     let mut b_gen = UniversalBuilder::new();
-    let p_gen = b_gen.add_marked_place(
-        "p_gen",
-        UniversalPlace::labeled("GenericSink").with_role(PlaceRoleTag::Generic),
-        1,
-    );
-    let _ = p_gen;
+    let p_gen = b_gen.add_labeled_place("p_gen", "GenericSink", 1);
     assert_eq!(
         backend
-            .verify(&b_gen.build_model(), &QuerySpec::DeadlockFreedom)
+            .verify_with_deadlock(&b_gen.build_model(), &QuerySpec::DeadlockFreedom, |m| {
+                m.tokens(p_gen) == 0
+            })
             .verdict,
         BackendVerdict::Satisfied
     );
@@ -747,7 +728,7 @@ fn oris_import_preserves_immediate_priority_in_both_directions() {
       <arc place="p0" transition="t0" kind="input" weight="1"/>
     </tpn>"#;
     let (m1, _, _) = OrisCodec.import(xml_dist_prio).unwrap();
-    let t0 = &m1.net.transitions[0].kind;
+    let t0 = &m1.net.transitions[0];
     assert_eq!(t0.priority, 4);
     assert!(m1.profiles.contains(ProfileFlag::Priority));
 
@@ -759,14 +740,9 @@ fn oris_import_preserves_immediate_priority_in_both_directions() {
       <arc place="p0" transition="t0" kind="input" weight="1"/>
     </tpn>"#;
     let (m2, _, _) = OrisCodec.import(xml_tr_prio).unwrap();
-    assert_eq!(m2.net.transitions[0].kind.priority, 4);
+    assert_eq!(m2.net.transitions[0].priority, 4);
     assert_eq!(
-        m2.net.transitions[0]
-            .kind
-            .timing
-            .as_ref()
-            .unwrap()
-            .distribution,
+        m2.net.transitions[0].timing.as_ref().unwrap().distribution,
         Some(Distribution::Immediate {
             weight: 2.5,
             priority: 4
@@ -779,16 +755,8 @@ fn builtin_lpn_backend_handles_extension_under_approx_and_unknown_places() {
     let backend = BuiltinLpnBackend::default();
 
     let mut builder = UniversalBuilder::new();
-    let s = builder.add_marked_place(
-        "s",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
-        1,
-    );
-    let e = builder.add_marked_place(
-        "e",
-        UniversalPlace::labeled("End").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let s = builder.add_labeled_place("s", "Start", 1);
+    let e = builder.add_labeled_place("e", "End", 0);
     let t = builder.add_labeled_transition("t", "finish");
     builder.add_input(s, t, 1);
     builder.add_output(t, e, 1);
@@ -802,7 +770,11 @@ fn builtin_lpn_backend_handles_extension_under_approx_and_unknown_places() {
         "added non-semantic metadata",
     );
     assert_eq!(
-        backend.verify(&ext_model, &QuerySpec::DeadlockFreedom).verdict,
+        backend
+            .verify_with_deadlock(&ext_model, &QuerySpec::DeadlockFreedom, |m| {
+                m.tokens(e) == 0
+            })
+            .verdict,
         BackendVerdict::Satisfied
     );
     assert_eq!(
@@ -888,11 +860,11 @@ fn oris_import_derives_default_interval_from_distribution_support() {
 </tpn>"#;
     let (model, _, _) = OrisCodec.import(xml).unwrap();
     assert_eq!(
-        model.net.transitions[0].kind.timing.as_ref().unwrap().interval,
+        model.net.transitions[0].timing.as_ref().unwrap().interval,
         Interval::closed(4, 4)
     );
     assert_eq!(
-        model.net.transitions[1].kind.timing.as_ref().unwrap().interval,
+        model.net.transitions[1].timing.as_ref().unwrap().interval,
         Interval::closed(1, 5)
     );
 }
