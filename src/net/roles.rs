@@ -27,6 +27,14 @@ pub trait PlaceRole {
     /// place no arc can move a token out of, which covers the exits a lowering
     /// left unlabelled.
     fn is_terminal(&self) -> bool;
+
+    /// Whether this place is explicitly annotated as a non-terminal control
+    /// point (`Control(BasicBlock)` / `Control(FunctionStart)`), so even a
+    /// sink with no outgoing arcs is treated as a stuck control location
+    /// rather than a legitimate thread termination point.
+    fn is_explicit_non_terminal(&self) -> bool {
+        false
+    }
 }
 
 /// A transition kind that classifies the concurrency operation it stands for.
@@ -111,8 +119,10 @@ impl<PK: PlaceRole, TK, AK> Net<PK, TK, AK> {
     /// such by its kind, or structurally unable to pass a token on
     /// ([`Net::is_sink`]).
     pub fn is_terminal(&self, place: PlaceId) -> bool {
-        self.place(place)
-            .is_some_and(|p| p.kind.is_terminal() || self.is_sink(place))
+        self.place(place).is_some_and(|p| {
+            p.kind.is_terminal()
+                || (!p.kind.is_explicit_non_terminal() && self.is_sink(place))
+        })
     }
 
     /// The places whose tokens say a thread is stuck: control-flow places that

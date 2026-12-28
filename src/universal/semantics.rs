@@ -33,6 +33,13 @@ impl PlaceRole for UniversalPlace {
     fn is_terminal(&self) -> bool {
         matches!(self.role, PlaceRoleTag::Control(ControlSub::FunctionEnd))
     }
+
+    fn is_explicit_non_terminal(&self) -> bool {
+        matches!(
+            self.role,
+            PlaceRoleTag::Control(ControlSub::BasicBlock | ControlSub::FunctionStart)
+        )
+    }
 }
 
 impl TransitionRole for UniversalTransition {

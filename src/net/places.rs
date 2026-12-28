@@ -105,4 +105,11 @@ impl<R> PlaceRole for PlaceClass<R> {
     fn is_terminal(&self) -> bool {
         matches!(self, Self::Control(ControlSub::FunctionEnd))
     }
+
+    fn is_explicit_non_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Control(ControlSub::BasicBlock | ControlSub::FunctionStart)
+        )
+    }
 }

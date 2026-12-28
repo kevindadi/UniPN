@@ -333,6 +333,41 @@ fn builtin_lpn_backend_verifies_exact_and_guards_over_approx_soundness() {
         },
     );
     assert_eq!(reach_ok.verdict, BackendVerdict::Satisfied);
+
+    // 3. Explicit BasicBlock sink is a deadlock, while FunctionEnd and Generic sinks remain terminal.
+    let mut b_sink = UniversalBuilder::new();
+    let s_bb = b_sink.add_marked_place(
+        "s_bb",
+        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::FunctionStart)),
+        1,
+    );
+    let wait_sink = b_sink.add_marked_place(
+        "wait_sink",
+        UniversalPlace::labeled("Wait").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
+        0,
+    );
+    let t_enter = b_sink.add_labeled_transition("t_enter", "wait");
+    b_sink.add_input(s_bb, t_enter, 1);
+    b_sink.add_output(t_enter, wait_sink, 1);
+    let sink_model = b_sink.build_model();
+    assert_eq!(
+        backend.verify(&sink_model, &QuerySpec::DeadlockFreedom).verdict,
+        BackendVerdict::Violated
+    );
+
+    let mut b_gen = UniversalBuilder::new();
+    let p_gen = b_gen.add_marked_place(
+        "p_gen",
+        UniversalPlace::labeled("GenericSink").with_role(PlaceRoleTag::Generic),
+        1,
+    );
+    let _ = p_gen;
+    assert_eq!(
+        backend
+            .verify(&b_gen.build_model(), &QuerySpec::DeadlockFreedom)
+            .verdict,
+        BackendVerdict::Satisfied
+    );
     assert_eq!(reach_ok.witness.len(), 1);
     assert_eq!(reach_ok.witness[0].transition, Some(t_ok));
 
