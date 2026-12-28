@@ -52,7 +52,8 @@ pub use por::{
     select_ample_indices,
 };
 pub use reduce::{
-    DuplicateSilentTransitionRule, IdentityReducer, ModelReducer, ModelReduction, NetReducer,
+    DuplicateSilentNetTransitionRule, DuplicateSilentTransitionRule, IdentityReducer,
+    ModelReducer, ModelReduction, NetReducer, NetReductionPipeline, NetReductionRule,
     PreservedSet, ReductionOutput, ReductionPipeline, ReductionRule,
 };
 pub use refinement::{
@@ -61,8 +62,9 @@ pub use refinement::{
 };
 pub use structural::{
     LinearConstraint, LinearOptDir, LinearProgram, LinearSense, LinearSolution, LinearSolver,
-    LinearVarSpec, PInvariantProver, StateEquationVerdict, StructuralProperty, StructuralProver,
-    StructuralVerdict, check_net_state_equation_reachability, check_state_equation_reachability,
+    LinearVarSpec, NetPInvariantProver, NetStructuralProver, PInvariantProver,
+    StateEquationVerdict, StructuralProperty, StructuralProver, StructuralVerdict,
+    check_net_state_equation_reachability, check_state_equation_reachability,
 };
 pub use temporal::{
     ActionAtomEvaluator, AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker,

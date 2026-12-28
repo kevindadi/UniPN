@@ -268,3 +268,33 @@ impl<Ctx, E, F: Fn(&mut Ctx) -> Result<(), E>> StateUpdater<Ctx> for FnUpdater<F
         (self.0)(ctx)
     }
 }
+
+/// Variable read/write footprint descriptor for guards, updaters, arc
+/// inscriptions, or transition extensions (used by schema-generic POR).
+///
+/// Parameterized by variable identifier type `V` so zero-sized `()` satisfies
+/// `VariableAccess<V>` for any custom identifier type without unification
+/// conflicts.
+pub trait VariableAccess<V = String> {
+    /// Variables inspected/read by this component.
+    fn read_vars(&self) -> Vec<V> {
+        Vec::new()
+    }
+
+    /// Variables mutated, dropped, or havocked by this component.
+    fn write_vars(&self) -> Vec<V> {
+        Vec::new()
+    }
+}
+
+impl<V> VariableAccess<V> for () {}
+
+impl<V, T: VariableAccess<V>> VariableAccess<V> for Option<T> {
+    fn read_vars(&self) -> Vec<V> {
+        self.as_ref().map_or_else(Vec::new, VariableAccess::read_vars)
+    }
+
+    fn write_vars(&self) -> Vec<V> {
+        self.as_ref().map_or_else(Vec::new, VariableAccess::write_vars)
+    }
+}

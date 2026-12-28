@@ -303,6 +303,20 @@ impl Expr {
         }
     }
 
+    /// Collect all runtime variable names referenced by this expression.
+    pub fn collect_vars(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Lit(_) | Self::Param(_) => {}
+            Self::Ref(name) => {
+                out.insert(name.clone());
+            }
+            Self::BinOp { lhs, rhs, .. } => {
+                lhs.collect_vars(out);
+                rhs.collect_vars(out);
+            }
+        }
+    }
+
     /// Substitute symbolic parameters from `params`, folding concrete integer
     /// arithmetic when both operands resolve cleanly without overflow/div-by-zero.
     pub fn substitute_params(&self, params: &BTreeMap<String, ConcreteVal>) -> Self {
@@ -382,6 +396,22 @@ impl BoolExpr {
         }
     }
 
+    /// Collect all runtime variable names referenced by this guard.
+    pub fn collect_vars(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::True => {}
+            Self::Cmp { lhs, rhs, .. } => {
+                lhs.collect_vars(out);
+                rhs.collect_vars(out);
+            }
+            Self::And(a, b) | Self::Or(a, b) => {
+                a.collect_vars(out);
+                b.collect_vars(out);
+            }
+            Self::Not(inner) => inner.collect_vars(out),
+        }
+    }
+
     /// Substitute symbolic parameters across all embedded value expressions.
     pub fn substitute_params(&self, params: &BTreeMap<String, ConcreteVal>) -> Self {
         match self {
@@ -406,6 +436,28 @@ impl BoolExpr {
 
 /// Simultaneous variable update map.
 pub type VarUpdate = BTreeMap<String, Expr>;
+
+impl crate::net::VariableAccess<String> for BoolExpr {
+    fn read_vars(&self) -> Vec<String> {
+        let mut vars = BTreeSet::new();
+        self.collect_vars(&mut vars);
+        vars.into_iter().collect()
+    }
+}
+
+impl crate::net::VariableAccess<String> for VarUpdate {
+    fn read_vars(&self) -> Vec<String> {
+        let mut vars = BTreeSet::new();
+        for expr in self.values() {
+            expr.collect_vars(&mut vars);
+        }
+        vars.into_iter().collect()
+    }
+
+    fn write_vars(&self) -> Vec<String> {
+        self.keys().cloned().collect()
+    }
+}
 
 /// Three-valued guard evaluation result. `Unknown` is treated as potentially
 /// satisfied (over-approximation).

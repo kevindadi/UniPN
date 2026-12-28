@@ -39,6 +39,7 @@ Implement only the mathematical traits your custom types need:
 - `TransitionTiming<Time = u64>` — expose `firing_interval() -> Interval<Time>`.
 - `GuardPredicate<Ctx>` (+ `GuardVerdict` for custom truth types such as three-valued verdicts) — evaluate transition guards against `Marking`, `State<E, usize>`, or any custom context.
 - `StateUpdater<Ctx>` — apply transition side effects to `Marking` or `State<E, usize>`.
+- `VariableAccess<V = String>` — report variable read/write footprints for schema-generic `DataVarIndependence::<V>::from_net`.
 
 `()` implements every trait as a zero-cost no-op default. `FnGuard` and `FnUpdater` wrap closures when named structs are unnecessary.
 
@@ -70,7 +71,7 @@ store.init_vars.insert("x".to_string(), DataVal::int(0));
 let model = b.build_model().with_data_store(store);
 ```
 
-To export a custom `Net<S>` through external codecs, call `UniversalModel::lift_from(&net, &initial, map_place_label, map_trans_label, map_capacity, map_priority, map_timing)`.
+To export or analyze a custom `Net<S>` through `UniversalModel` and external codecs, implement `LiftToUniversal<S>` and call `UniversalModel::lift_with(&net, &initial, &lifter)` (preserving guards, updates, arc inscriptions, metadata, data stores, and parameters), or use `UniversalModel::lift_from(...)` for simple label/capacity/priority/timing projections.
 
 ## 4. Explicit Projections and Soundness Checks
 
@@ -90,11 +91,11 @@ Always inspect the returned `DegradationReport` before treating a solver answer 
 - **Discrete & priority exploration**: `explore(&net, initial, &config)`, `explore(&net.with_priority(), initial, &config)`, or `model.explore_lpn(&config)`.
 - **Extra-state guarded nets**: wrap `net` with `StatefulNet::new(&net)` and pass `State::new(initial_marking, initial_extra)` to `explore`.
 - **Higher-order execution (DPN & numeric-token CPN)**: `model.explore_higher_order(&config, HigherOrderConfig::default())` or `BuiltinHigherOrderBackend::default().verify_with_deadlock(&model, &query, is_deadlock)`.
-- **Custom deadlock predicates**: because UniPN has no hardcoded terminal-place role, `BuiltinLpnBackend::verify` and `BuiltinHigherOrderBackend::verify` treat any blocked state as a deadlock by default. Call `verify_with_deadlock` whenever specific places/states represent clean termination.
-- **Generic POR**: compose `StructuralArcIndependence::from_net(&net)`, `PriorityIndependence::from_net(&net)`, and `DataVarIndependence::from_model(&model, visible)` via `UnionIndependence` inside `PorExplorer`.
-- **Structural invariants & LP pruning**: `analysis::invariants::p_semiflows(&net, FarkasLimits::default())`, `model.p_invariant_status(&flow)`, and `check_net_state_equation_reachability(&net, &initial, &target_ge, &solver)`.
+- **Custom deadlock predicates**: because UniPN has no hardcoded terminal-place role, `QuerySpec::DeadlockFreedom` treats any blocked state as a deadlock by default. Use `QuerySpec::DeadlockFreedomOutside { allowed_places }` through any `&dyn PnBackend` to exempt valid halting/resource places, or call `verify_with_deadlock` for arbitrary predicates.
+- **Generic POR**: compose `StructuralArcIndependence::from_net(&net)`, `PriorityIndependence::from_net(&net)`, and `DataVarIndependence::<V>::from_net(&net, visible)` / `DataVarIndependence::from_model(&model, visible)` via `UnionIndependence` inside `PorExplorer`.
+- **Structural invariants & LP pruning**: `analysis::invariants::p_semiflows(&net, FarkasLimits::default())`, `model.p_invariant_status(&flow)`, `NetStructuralProver` (`NetPInvariantProver`), and `check_net_state_equation_reachability(&net, &initial, &target_ge, &solver)`.
 - **Label-level analyses**: `partition_places(&net, canonical)`, `partition_transitions`, `PlaceLabeling`, `states_where`, and `unfired_labels_in`.
-- **Reduction**: implement `NetReducer<S>` (`IdentityReducer`) via `model.reduce_with` or `ModelReducer` / `ReductionRule` (`ReductionPipeline`, `DuplicateSilentTransitionRule`) via `model.reduce_model_with`.
+- **Reduction**: implement `NetReducer<S>` (`IdentityReducer`) or compose `NetReductionRule<S>` (`DuplicateSilentNetTransitionRule`) inside `NetReductionPipeline<S>` via `net.reduce_with` / `model.reduce_with`, or use `ModelReducer` / `ReductionRule` (`ReductionPipeline`, `DuplicateSilentTransitionRule`) via `model.reduce_model_with`.
 - **CTL / fair-LTL**: `check_ctl`, `check_ltl`, `CtlChecker`, `LtlChecker`, and `PastLtlChecker` (`BuiltinPastLtlChecker`).
 - **Stuttering refinement**: `check_stuttering_refinement(...)` or `check_net_refinement(...)` (check `res.tau_divergences` for silent divergence cycles).
 - **Generic obligations**: define your own obligation ID `K`, atom `A`, and optional `FairnessAttribution` oracle, then call `check_obligations` / `check_obligations_graph`.

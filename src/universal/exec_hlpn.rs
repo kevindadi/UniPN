@@ -1433,6 +1433,68 @@ fn evaluate_higher_order_query<S, PL, TL, PE, TE, AE>(
                 }
             }
         }
+        QuerySpec::DeadlockFreedomOutside { allowed_places } => {
+            use crate::net::CountMarkingView;
+
+            if allowed_places
+                .iter()
+                .any(|p| p.index() >= model.net.num_places())
+            {
+                return BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unsupported,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "unknown place id in allowed_places".to_string(),
+                };
+            }
+            if !semantics_preserved {
+                return BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "deadlock check inconclusive under non-exact abstraction".to_string(),
+                };
+            }
+            let deadlocks = find_deadlocks(graph, |s| {
+                let st = state_of(s);
+                st.has_tokens_outside(allowed_places) && is_deadlock(st)
+            });
+            if let Some(&first_dead) = deadlocks.first() {
+                let witness = graph
+                    .trace_to(first_dead)
+                    .iter()
+                    .map(|m| format_mode(model, m))
+                    .collect();
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Violated,
+                    witness,
+                    degradations,
+                    summary: format!("found {} reachable deadlock state(s)", deadlocks.len()),
+                }
+            } else if !graph.truncated {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Satisfied,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: format!(
+                        "deadlock-free outside allowed places across {} reachable state(s)",
+                        graph.state_count()
+                    ),
+                }
+            } else {
+                BackendResult {
+                    backend: backend_id.to_string(),
+                    verdict: BackendVerdict::Unknown,
+                    witness: Vec::new(),
+                    degradations,
+                    summary: "exploration truncated before proving deadlock freedom".to_string(),
+                }
+            }
+        }
         QuerySpec::ReachableMarking { required_tokens } => {
             if required_tokens
                 .keys()

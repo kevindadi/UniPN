@@ -6,12 +6,12 @@
 //! identifiers map back to [`TransitionId`] via
 //! [`BackendResult::resolve_witness_ids`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{AnalysisConfig, find_deadlocks};
-use crate::net::{NodeLabel, PlaceId, TransitionId};
+use crate::net::{CountMarkingView, NodeLabel, PlaceId, TransitionId};
 
 use super::codec::IdMap;
 use super::lpn::UniversalModel;
@@ -20,8 +20,17 @@ use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnPro
 /// Verification query submitted to a [`PnBackend`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuerySpec {
-    /// Whether no reachable deadlock state exists.
+    /// Whether no reachable deadlock state exists (treats any blocked state as a deadlock).
     DeadlockFreedom,
+    /// Whether every reachable blocked state has all populated places inside
+    /// `allowed_places` (generalizes workflow-net proper termination, halting
+    /// states, and idle resource pools without embedding domain roles in the net).
+    ///
+    /// A blocked empty marking (zero tokens in every place) has no tokens
+    /// outside `allowed_places` and satisfies this query; use
+    /// [`QuerySpec::DeadlockFreedom`] to treat every blocked state (including
+    /// empty markings) as a deadlock.
+    DeadlockFreedomOutside { allowed_places: BTreeSet<PlaceId> },
     /// Compute or verify a token bound for `place`.
     PlaceBound { place: PlaceId },
     /// Whether a reachable marking covers at least `required_tokens`.
@@ -243,6 +252,63 @@ impl BuiltinLpnBackend {
                         degradations,
                         summary: format!(
                             "deadlock-free across {} reachable state(s)",
+                            graph.state_count()
+                        ),
+                    }
+                } else {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "state-space exploration truncated before proving deadlock freedom"
+                            .to_string(),
+                    }
+                }
+            }
+            QuerySpec::DeadlockFreedomOutside { allowed_places } => {
+                if allowed_places
+                    .iter()
+                    .any(|p| p.index() >= lpn.net.num_places())
+                {
+                    return BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unsupported,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "unknown place id in allowed_places".to_string(),
+                    };
+                }
+                if !semantics_preserved {
+                    return BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Unknown,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: "deadlock check is inconclusive under non-exact abstraction"
+                            .to_string(),
+                    };
+                }
+                let deadlocks = find_deadlocks(&graph, |m| {
+                    m.has_tokens_outside(allowed_places) && is_deadlock(m)
+                });
+                if let Some(&first_dead) = deadlocks.first() {
+                    let witness = trace_steps(&lpn, graph.trace_to(first_dead));
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Violated,
+                        witness,
+                        degradations,
+                        summary: format!("found {} reachable deadlock state(s)", deadlocks.len()),
+                    }
+                } else if !graph.truncated {
+                    BackendResult {
+                        backend: self.backend_id().to_string(),
+                        verdict: BackendVerdict::Satisfied,
+                        witness: Vec::new(),
+                        degradations,
+                        summary: format!(
+                            "deadlock-free outside allowed places across {} reachable state(s)",
                             graph.state_count()
                         ),
                     }
