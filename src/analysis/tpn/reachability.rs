@@ -146,13 +146,13 @@ impl Default for TpnSemantics {
 ///
 /// This is the adapter that lets the generic explorer and the label-level
 /// analyses run over the state-class graph without a second explorer.
-pub struct StateClassSpace<'a> {
-    net: &'a UniversalNet,
+pub struct StateClassSpace<'a, PL = String, TL = String> {
+    net: &'a UniversalNet<PL, TL>,
     semantics: TpnSemantics,
 }
 
-impl<'a> StateClassSpace<'a> {
-    pub fn new(net: &'a UniversalNet, semantics: TpnSemantics) -> Self {
+impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
+    pub fn new(net: &'a UniversalNet<PL, TL>, semantics: TpnSemantics) -> Self {
         StateClassSpace { net, semantics }
     }
 
@@ -383,7 +383,7 @@ impl<'a> StateClassSpace<'a> {
     }
 }
 
-impl NetLike for StateClassSpace<'_> {
+impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
     type State = StateClass;
 
     fn num_places(&self) -> usize {
@@ -423,8 +423,8 @@ impl NetLike for StateClassSpace<'_> {
 /// interval endpoint exceeds `i64`); a firing-time overflow during exploration
 /// is treated as "that transition cannot fire", exactly as [`NetLike::fire`]
 /// returning `None`.
-pub fn state_class_graph(
-    net: &UniversalNet,
+pub fn state_class_graph<PL, TL>(
+    net: &UniversalNet<PL, TL>,
     initial: Marking,
     semantics: TpnSemantics,
     config: &AnalysisConfig,

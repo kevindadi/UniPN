@@ -23,27 +23,38 @@
 //! Dense-time state-class reachability over [`UniversalNet`](crate::universal::UniversalNet)
 //! lives in `analysis::tpn` when the `timed` feature is enabled.
 
+pub mod graph;
 mod hash;
 pub mod invariants;
 pub mod labels;
 pub mod obligations;
 pub mod por;
+pub mod reduce;
 pub mod refinement;
 pub mod temporal;
 #[cfg(feature = "timed")]
 pub mod tpn;
 
+pub use graph::{
+    BidirStateGraph, BuiltinExplorer, StateExplorer, StateGraph, find_deadlocks_in,
+    unfired_transitions_in,
+};
 pub use obligations::{
     BugKind, ObligationReport, ObligationStateView, ObligationViolation, check_obligations_graph,
 };
 pub use por::{AmpleSelection, PorActionSig, PorGraph, PorSystem, explore_por, select_ample_indices};
+pub use reduce::{
+    IdentityReducer, ModelReduction, NetReducer, PreservedSet, ReductionOutput,
+};
 pub use refinement::{
     DivergenceWitness, StutteringResult, StutteringWitness, check_net_refinement,
     check_stuttering_refinement,
 };
 pub use temporal::{
-    CtlFormula, FairnessConstraint, LassoTrace, LtlFormula, TemporalCheckResult, check_ctl,
-    check_ctl_graph, check_ltl, check_ltl_graph, explain_ctl, explain_ltl,
+    AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker, CtlChecker, CtlFormula,
+    FairnessConstraint, FnAtomEvaluator, LassoTrace, LtlChecker, LtlFormula, TemporalCheckResult,
+    TemporalError, check_ctl, check_ctl_graph, check_ltl, check_ltl_graph, explain_ctl,
+    explain_ltl,
 };
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};

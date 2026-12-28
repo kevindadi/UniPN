@@ -6,14 +6,84 @@
 //! structure or semantics, while keeping extension metadata fields ready for
 //! timed/stochastic (GTSPN) and color/data (CPN/HLPN) profiles.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::net::{
-    ArcDir, ControlSub, Marking, Net, NetBuilder, PlaceClass, PlaceId, TokenBag, TransitionId,
-    TransitionRole,
+    ArcDir, ControlSub, Marking, Net, NetBuilder, Place, PlaceClass, PlaceId, TokenBag, Transition,
+    TransitionId, TransitionRole,
 };
+
+/// Domain-generic label carried by a [`UniversalPlace`] or [`UniversalTransition`].
+///
+/// The default label type is [`String`], preserving full compatibility with
+/// existing UniPN callers and external codecs, while downstream systems can
+/// instantiate `UniversalModel<PL, TL>` with strongly-typed domain metadata
+/// (and project back to `UniversalModel<String, String>` via
+/// [`UniversalModel::erase_labels`]).
+pub trait NodeLabel {
+    /// Returns `true` when this label represents an unlabeled place or a silent
+    /// (`tau`) transition.
+    fn is_silent(&self) -> bool;
+
+    /// Human-readable text used by external format codecs (PNML, Tina, LoLA, …).
+    fn display_label(&self) -> Cow<'_, str>;
+}
+
+impl NodeLabel for String {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.as_str())
+    }
+}
+
+impl NodeLabel for str {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl NodeLabel for &str {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl NodeLabel for () {
+    fn is_silent(&self) -> bool {
+        true
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+}
+
+impl<T: NodeLabel> NodeLabel for Option<T> {
+    fn is_silent(&self) -> bool {
+        self.as_ref().is_none_or(NodeLabel::is_silent)
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        match self {
+            Some(inner) => inner.display_label(),
+            None => Cow::Borrowed(""),
+        }
+    }
+}
 
 use super::expr::{BoolExpr, DataVal, Expr, VarUpdate};
 use super::gtspn::{ArcTiming, Distribution, DistributionError, TimingSpec};
@@ -104,11 +174,12 @@ impl TransitionRoleFlags {
     }
 }
 
-/// Place kind payload for [`UniversalNet`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct UniversalPlace {
-    /// Canonical place label (empty string for unlabeled places).
-    pub label: String,
+/// Place kind payload for [`UniversalNet`], parameterized by label type `PL`
+/// (defaults to [`String`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UniversalPlace<PL = String> {
+    /// Canonical place label (empty string / silent for unlabeled places).
+    pub label: PL,
     /// Optional source location anchor.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub span: String,
@@ -132,17 +203,37 @@ pub struct UniversalPlace {
     pub metadata: BTreeMap<String, String>,
 }
 
-impl UniversalPlace {
-    /// Create an unlabeled, unbounded place with default settings.
+impl<PL: Default> Default for UniversalPlace<PL> {
+    fn default() -> Self {
+        Self::with_label(PL::default())
+    }
+}
+
+impl UniversalPlace<String> {
+    /// Create an unlabeled, unbounded string-labeled place with default settings.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create an unbounded place with `label`.
+    /// Create an unbounded place with string `label`.
     pub fn labeled(label: impl Into<String>) -> Self {
+        Self::with_label(label.into())
+    }
+}
+
+impl<PL> UniversalPlace<PL> {
+    /// Create an unbounded place carrying a generic `label` payload (does not
+    /// require `PL: Default`).
+    pub fn with_label(label: PL) -> Self {
         Self {
-            label: label.into(),
-            ..Self::default()
+            label,
+            span: String::new(),
+            role: PlaceRoleTag::Generic,
+            capacity: None,
+            capacity_policy: CapacityPolicy::Reject,
+            saturate: false,
+            color_sort: None,
+            metadata: BTreeMap::new(),
         }
     }
 
@@ -176,13 +267,28 @@ impl UniversalPlace {
         self.color_sort = Some(sort);
         self
     }
+
+    /// Map this place's label payload `PL -> PL2`, preserving all other fields.
+    pub fn map_label<PL2>(self, f: impl FnOnce(PL) -> PL2) -> UniversalPlace<PL2> {
+        UniversalPlace {
+            label: f(self.label),
+            span: self.span,
+            role: self.role,
+            capacity: self.capacity,
+            capacity_policy: self.capacity_policy,
+            saturate: self.saturate,
+            color_sort: self.color_sort,
+            metadata: self.metadata,
+        }
+    }
 }
 
-/// Transition kind payload for [`UniversalNet`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UniversalTransition {
-    /// Canonical transition label (empty string denotes silent / tau).
-    pub label: String,
+/// Transition kind payload for [`UniversalNet`], parameterized by label type `TL`
+/// (defaults to [`String`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UniversalTransition<TL = String> {
+    /// Canonical transition label (empty / silent denotes tau).
+    pub label: TL,
     /// Captured concurrency role predicates.
     #[serde(default)]
     pub role: TransitionRoleFlags,
@@ -200,17 +306,44 @@ pub struct UniversalTransition {
     pub metadata: BTreeMap<String, String>,
 }
 
-impl UniversalTransition {
-    /// Create an unlabeled transition with priority `0`.
+impl<TL: Default> Default for UniversalTransition<TL> {
+    fn default() -> Self {
+        Self::with_label(TL::default())
+    }
+}
+
+impl UniversalTransition<String> {
+    /// Create an unlabeled string-labeled transition with priority `0`.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create a transition with `label` and priority `0`.
+    /// Create a transition with string `label` and priority `0`.
     pub fn labeled(label: impl Into<String>) -> Self {
+        Self::with_label(label.into())
+    }
+
+    /// Return `None` for silent (empty-label) transitions and `Some(label)` otherwise.
+    pub fn observable_label(&self) -> Option<&str> {
+        if self.label.is_empty() {
+            None
+        } else {
+            Some(&self.label)
+        }
+    }
+}
+
+impl<TL> UniversalTransition<TL> {
+    /// Create a transition carrying a generic `label` payload (does not require
+    /// `TL: Default`).
+    pub fn with_label(label: TL) -> Self {
         Self {
-            label: label.into(),
-            ..Self::default()
+            label,
+            role: TransitionRoleFlags::default(),
+            priority: 0,
+            timing: None,
+            data: None,
+            metadata: BTreeMap::new(),
         }
     }
 
@@ -244,13 +377,23 @@ impl UniversalTransition {
         self
     }
 
-    /// Return `None` for silent (empty-label) transitions and `Some(label)` otherwise.
-    pub fn observable_label(&self) -> Option<&str> {
-        if self.label.is_empty() {
-            None
-        } else {
-            Some(&self.label)
+    /// Map this transition's label payload `TL -> TL2`, preserving all other fields.
+    pub fn map_label<TL2>(self, f: impl FnOnce(TL) -> TL2) -> UniversalTransition<TL2> {
+        UniversalTransition {
+            label: f(self.label),
+            role: self.role,
+            priority: self.priority,
+            timing: self.timing,
+            data: self.data,
+            metadata: self.metadata,
         }
+    }
+}
+
+impl<TL: NodeLabel> UniversalTransition<TL> {
+    /// Return `None` when `self.label.is_silent()` and `Some(&self.label)` otherwise.
+    pub fn observable_node_label(&self) -> Option<&TL> {
+        (!self.label.is_silent()).then_some(&self.label)
     }
 }
 
@@ -283,16 +426,17 @@ impl UniversalArc {
     }
 }
 
-/// The universal Petri-net graph over [`UniversalPlace`], [`UniversalTransition`],
-/// and [`UniversalArc`].
-pub type UniversalNet = Net<UniversalPlace, UniversalTransition, UniversalArc>;
+/// The universal Petri-net graph over [`UniversalPlace<PL>`],
+/// [`UniversalTransition<TL>`], and [`UniversalArc`].
+pub type UniversalNet<PL = String, TL = String> =
+    Net<UniversalPlace<PL>, UniversalTransition<TL>, UniversalArc>;
 
 /// Self-contained universal model: net structure, unified initial marking
 /// ([`TokenInit`]), active [`UnipnProfile`], optional [`DataStoreSpec`],
 /// optional [`ParamSpec`], and accumulated [`DegradationReport`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct UniversalModel {
-    pub net: UniversalNet,
+pub struct UniversalModel<PL = String, TL = String> {
+    pub net: UniversalNet<PL, TL>,
     pub initial: Marking<TokenInit>,
     pub profiles: UnipnProfile,
     #[serde(default, skip_serializing_if = "DataStoreSpec::is_empty")]
@@ -303,10 +447,10 @@ pub struct UniversalModel {
     pub degradations: DegradationReport,
 }
 
-impl UniversalModel {
+impl<PL: NodeLabel, TL: NodeLabel> UniversalModel<PL, TL> {
     /// Create a model from `net` and `initial`, inferring active flags
     /// and starting with empty [`DataStoreSpec`], [`ParamSpec`], and [`DegradationReport`].
-    pub fn new(net: UniversalNet, initial: impl Into<Marking<TokenInit>>) -> Self {
+    pub fn new(net: UniversalNet<PL, TL>, initial: impl Into<Marking<TokenInit>>) -> Self {
         let initial = initial.into();
         let data_store = DataStoreSpec::default();
         let param_spec = ParamSpec::default();
@@ -317,23 +461,6 @@ impl UniversalModel {
             profiles,
             data_store,
             param_spec,
-            degradations: DegradationReport::new(),
-        }
-    }
-
-    /// Create a model with an explicit [`UnipnProfile`] and empty
-    /// [`DataStoreSpec`], [`ParamSpec`], and [`DegradationReport`].
-    pub fn with_profiles(
-        net: UniversalNet,
-        initial: impl Into<Marking<TokenInit>>,
-        profiles: UnipnProfile,
-    ) -> Self {
-        Self {
-            net,
-            initial: initial.into(),
-            profiles,
-            data_store: DataStoreSpec::default(),
-            param_spec: ParamSpec::default(),
             degradations: DegradationReport::new(),
         }
     }
@@ -357,75 +484,17 @@ impl UniversalModel {
         self
     }
 
-    /// Project the initial marking to discrete token counts (`None` if any place is symbolic).
-    pub fn initial_count_marking(&self) -> Option<Marking<usize>> {
-        self.initial.to_count_marking()
-    }
-
-    /// Check whether a structural P-semiflow is a behavioral invariant of this
-    /// model, guarding against colored/opaque/dynamic `Input`/`Output` arc terms
-    /// whose effective token count may differ from `arc.weight`.
-    pub fn p_invariant_status(
-        &self,
-        semiflow: &crate::analysis::invariants::PSemiflow,
-    ) -> crate::analysis::invariants::InvariantStatus {
-        use crate::analysis::invariants::InvariantStatus;
-
-        let mut non_uniform = Vec::new();
-        for arc in self.net.arcs() {
-            if !matches!(arc.direction, ArcDir::Input | ArcDir::Output) {
-                continue;
-            }
-            if semiflow.coefficient(arc.place) == 0 {
-                continue;
-            }
-            let Some(data) = &arc.kind.data else {
-                continue;
-            };
-            let is_non_uniform = if arc.direction == ArcDir::Input {
-                if !data.input_patterns.is_empty() {
-                    let sum: Option<usize> = data.input_patterns.iter().try_fold(0usize, |acc, t| {
-                        match t.multiplicity {
-                            Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
-                                if n > 0 =>
-                            {
-                                acc.checked_add(usize::try_from(n).ok()?)
-                            }
-                            _ => None,
-                        }
-                    });
-                    sum != Some(arc.weight)
-                } else {
-                    data.arc_expr.is_some()
-                }
-            } else if !data.output_terms.is_empty() {
-                let sum: Option<usize> = data.output_terms.iter().try_fold(0usize, |acc, t| {
-                    match t.multiplicity {
-                        Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
-                            if n > 0 =>
-                        {
-                            acc.checked_add(usize::try_from(n).ok()?)
-                        }
-                        _ => None,
-                    }
-                });
-                sum != Some(arc.weight)
-            } else {
-                data.arc_expr.is_some()
-            };
-            if is_non_uniform && !non_uniform.contains(&arc.place) {
-                non_uniform.push(arc.place);
-            }
-        }
-        if !non_uniform.is_empty() {
-            non_uniform.sort_by_key(|p| p.index());
-            return InvariantStatus::NonUniformArcInSupport(non_uniform);
-        }
-        crate::analysis::invariants::p_invariant_status(&self.net, semiflow, &self.initial)
+    /// Project a custom-labeled model into a standard `UniversalModel<String, String>`
+    /// by converting each place and transition label through [`NodeLabel::display_label`].
+    pub fn erase_labels(&self) -> UniversalModel<String, String> {
+        self.map_labels(
+            |pl| pl.display_label().into_owned(),
+            |tl| tl.display_label().into_owned(),
+        )
     }
 
     /// Infer the feature flags actually used by `net`.
-    pub fn infer_profile(net: &UniversalNet) -> UnipnProfile {
+    pub fn infer_profile(net: &UniversalNet<PL, TL>) -> UnipnProfile {
         Self::infer_profile_with_store(
             net,
             &Marking::new(Vec::new()),
@@ -436,7 +505,7 @@ impl UniversalModel {
 
     /// Infer the feature flags actually used by `net`, `initial`, `store`, and `param_spec`.
     pub fn infer_profile_with_store(
-        net: &UniversalNet,
+        net: &UniversalNet<PL, TL>,
         initial: &Marking<TokenInit>,
         store: &DataStoreSpec,
         param_spec: &ParamSpec,
@@ -446,11 +515,11 @@ impl UniversalModel {
         let has_labels_or_roles = net
             .places
             .iter()
-            .any(|p| !p.kind.label.is_empty() || p.kind.role != PlaceRoleTag::Generic)
+            .any(|p| !p.kind.label.is_silent() || p.kind.role != PlaceRoleTag::Generic)
             || net
                 .transitions
                 .iter()
-                .any(|t| !t.kind.label.is_empty() || !t.kind.role.is_empty());
+                .any(|t| !t.kind.label.is_silent() || !t.kind.role.is_empty());
         if has_labels_or_roles {
             profile.insert(ProfileFlag::Labeled);
         }
@@ -541,15 +610,183 @@ impl UniversalModel {
     }
 }
 
-/// Builder alias for constructing a [`UniversalModel`] with unified [`TokenInit`] slots.
-pub type UniversalBuilder = NetBuilder<UniversalPlace, UniversalTransition, UniversalArc, (), TokenInit>;
+impl<PL, TL> UniversalModel<PL, TL> {
+    /// Create a model with an explicit [`UnipnProfile`] and empty
+    /// [`DataStoreSpec`], [`ParamSpec`], and [`DegradationReport`].
+    pub fn with_profiles(
+        net: UniversalNet<PL, TL>,
+        initial: impl Into<Marking<TokenInit>>,
+        profiles: UnipnProfile,
+    ) -> Self {
+        Self {
+            net,
+            initial: initial.into(),
+            profiles,
+            data_store: DataStoreSpec::default(),
+            param_spec: ParamSpec::default(),
+            degradations: DegradationReport::new(),
+        }
+    }
 
-impl UniversalBuilder {
+    /// Map place and transition labels by reference into a new [`UniversalModel<PL2, TL2>`].
+    pub fn map_labels<PL2, TL2>(
+        &self,
+        mut map_place: impl FnMut(&PL) -> PL2,
+        mut map_trans: impl FnMut(&TL) -> TL2,
+    ) -> UniversalModel<PL2, TL2> {
+        let places = self
+            .net
+            .places
+            .iter()
+            .map(|p| {
+                let kind = UniversalPlace {
+                    label: map_place(&p.kind.label),
+                    span: p.kind.span.clone(),
+                    role: p.kind.role,
+                    capacity: p.kind.capacity,
+                    capacity_policy: p.kind.capacity_policy,
+                    saturate: p.kind.saturate,
+                    color_sort: p.kind.color_sort.clone(),
+                    metadata: p.kind.metadata.clone(),
+                };
+                Place::new(p.id, p.name.clone(), kind)
+            })
+            .collect();
+        let transitions = self
+            .net
+            .transitions
+            .iter()
+            .map(|t| {
+                let kind = UniversalTransition {
+                    label: map_trans(&t.kind.label),
+                    role: t.kind.role,
+                    priority: t.kind.priority,
+                    timing: t.kind.timing.clone(),
+                    data: t.kind.data.clone(),
+                    metadata: t.kind.metadata.clone(),
+                };
+                Transition::new(t.id, t.name.clone(), kind)
+            })
+            .collect();
+        let arcs = self.net.arcs().to_vec();
+        UniversalModel {
+            net: UniversalNet::from_parts(places, transitions, arcs),
+            initial: self.initial.clone(),
+            profiles: self.profiles,
+            data_store: self.data_store.clone(),
+            param_spec: self.param_spec.clone(),
+            degradations: self.degradations.clone(),
+        }
+    }
+
+    /// Consume `self` and transform place/transition labels in place.
+    pub fn into_mapped_labels<PL2, TL2>(
+        self,
+        mut map_place: impl FnMut(PL) -> PL2,
+        mut map_trans: impl FnMut(TL) -> TL2,
+    ) -> UniversalModel<PL2, TL2> {
+        let (places, transitions, arcs) = self.net.into_parts();
+        let places = places
+            .into_iter()
+            .map(|p| Place::new(p.id, p.name, p.kind.map_label(&mut map_place)))
+            .collect();
+        let transitions = transitions
+            .into_iter()
+            .map(|t| Transition::new(t.id, t.name, t.kind.map_label(&mut map_trans)))
+            .collect();
+        UniversalModel {
+            net: UniversalNet::from_parts(places, transitions, arcs),
+            initial: self.initial,
+            profiles: self.profiles,
+            data_store: self.data_store,
+            param_spec: self.param_spec,
+            degradations: self.degradations,
+        }
+    }
+
+    /// Project the initial marking to discrete token counts (`None` if any place is symbolic).
+    pub fn initial_count_marking(&self) -> Option<Marking<usize>> {
+        self.initial.to_count_marking()
+    }
+
+    /// Check whether a structural P-semiflow is a behavioral invariant of this
+    /// model, guarding against colored/opaque/dynamic `Input`/`Output` arc terms
+    /// whose effective token count may differ from `arc.weight`.
+    pub fn p_invariant_status(
+        &self,
+        semiflow: &crate::analysis::invariants::PSemiflow,
+    ) -> crate::analysis::invariants::InvariantStatus {
+        use crate::analysis::invariants::InvariantStatus;
+
+        let mut non_uniform = Vec::new();
+        for arc in self.net.arcs() {
+            if !matches!(arc.direction, ArcDir::Input | ArcDir::Output) {
+                continue;
+            }
+            if semiflow.coefficient(arc.place) == 0 {
+                continue;
+            }
+            let Some(data) = &arc.kind.data else {
+                continue;
+            };
+            let is_non_uniform = if arc.direction == ArcDir::Input {
+                if !data.input_patterns.is_empty() {
+                    let sum: Option<usize> = data.input_patterns.iter().try_fold(0usize, |acc, t| {
+                        match t.multiplicity {
+                            Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
+                                if n > 0 =>
+                            {
+                                acc.checked_add(usize::try_from(n).ok()?)
+                            }
+                            _ => None,
+                        }
+                    });
+                    sum != Some(arc.weight)
+                } else {
+                    data.arc_expr.is_some()
+                }
+            } else if !data.output_terms.is_empty() {
+                let sum: Option<usize> = data.output_terms.iter().try_fold(0usize, |acc, t| {
+                    match t.multiplicity {
+                        Expr::Lit(super::expr::Val::Concrete(super::expr::ConcreteVal::Int(n)))
+                            if n > 0 =>
+                        {
+                            acc.checked_add(usize::try_from(n).ok()?)
+                        }
+                        _ => None,
+                    }
+                });
+                sum != Some(arc.weight)
+            } else {
+                data.arc_expr.is_some()
+            };
+            if is_non_uniform && !non_uniform.contains(&arc.place) {
+                non_uniform.push(arc.place);
+            }
+        }
+        if !non_uniform.is_empty() {
+            non_uniform.sort_by_key(|p| p.index());
+            return InvariantStatus::NonUniformArcInSupport(non_uniform);
+        }
+        crate::analysis::invariants::p_invariant_status(&self.net, semiflow, &self.initial)
+    }
+}
+
+/// Generic builder alias for constructing a [`UniversalModel<PL, TL>`] with
+/// unified [`TokenInit`] slots and custom place/transition label types.
+pub type GenericUniversalBuilder<PL, TL> =
+    NetBuilder<UniversalPlace<PL>, UniversalTransition<TL>, UniversalArc, (), TokenInit>;
+
+/// String-labeled builder alias for constructing a [`UniversalModel`] with
+/// unified [`TokenInit`] slots.
+pub type UniversalBuilder = GenericUniversalBuilder<String, String>;
+
+impl<PL, TL> GenericUniversalBuilder<PL, TL> {
     /// Add a place holding `tokens` ordinary black-dot tokens.
     pub fn add_marked_place(
         &mut self,
         name: impl Into<String>,
-        kind: UniversalPlace,
+        kind: UniversalPlace<PL>,
         tokens: usize,
     ) -> PlaceId {
         self.add_place_with_tokens(name, kind, TokenInit::Count(tokens))
@@ -559,7 +796,7 @@ impl UniversalBuilder {
     pub fn add_bag_place(
         &mut self,
         name: impl Into<String>,
-        kind: UniversalPlace,
+        kind: UniversalPlace<PL>,
         bag: TokenBag<DataVal>,
     ) -> PlaceId {
         self.add_place_with_tokens(name, kind, TokenInit::Bag(bag))
@@ -569,7 +806,7 @@ impl UniversalBuilder {
     pub fn add_symbolic_place(
         &mut self,
         name: impl Into<String>,
-        kind: UniversalPlace,
+        kind: UniversalPlace<PL>,
         count: Expr,
     ) -> PlaceId {
         self.add_place_with_tokens(name, kind, TokenInit::Symbolic(count))
@@ -583,81 +820,6 @@ impl UniversalBuilder {
     /// Return a copy of the initial [`TokenInit`] marking.
     pub fn initial_marking(&self) -> Marking<TokenInit> {
         self.initial_slots()
-    }
-    /// Add a labeled, unbounded place holding `tokens`.
-    pub fn add_labeled_place(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        tokens: usize,
-    ) -> PlaceId {
-        self.add_marked_place(name, UniversalPlace::labeled(label), tokens)
-    }
-
-    /// Add a labeled, bounded place holding `tokens` with overflow `policy`.
-    pub fn add_bounded_place(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        tokens: usize,
-        capacity: usize,
-        policy: CapacityPolicy,
-    ) -> PlaceId {
-        let kind = UniversalPlace::labeled(label).with_capacity(Some(capacity), policy);
-        self.add_marked_place(name, kind, tokens)
-    }
-
-    /// Add a labeled transition with priority `0`.
-    pub fn add_labeled_transition(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-    ) -> TransitionId {
-        self.add_transition(name, UniversalTransition::labeled(label))
-    }
-
-    /// Add a labeled transition with an explicit static `priority`.
-    pub fn add_priority_transition(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        priority: i32,
-    ) -> TransitionId {
-        self.add_transition(
-            name,
-            UniversalTransition::labeled(label).with_priority(priority),
-        )
-    }
-
-    /// Add a labeled transition carrying a GTSPN [`TimingSpec`].
-    pub fn add_timed_transition(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        timing: TimingSpec,
-    ) -> TransitionId {
-        self.add_transition(name, UniversalTransition::labeled(label).with_timing(timing))
-    }
-
-    /// Add a labeled transition carrying a validated stochastic [`Distribution`],
-    /// copying `priority` when `distribution` is [`Distribution::Immediate`].
-    pub fn add_stochastic_transition(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        distribution: Distribution,
-    ) -> Result<TransitionId, DistributionError> {
-        let priority = match distribution {
-            Distribution::Immediate { priority, .. } => priority,
-            _ => 0,
-        };
-        let (timing, _) = TimingSpec::from_distribution(distribution)?;
-        Ok(self.add_transition(
-            name,
-            UniversalTransition::labeled(label)
-                .with_priority(priority)
-                .with_timing(timing),
-        ))
     }
 
     /// Add a weighted input arc carrying a TAPAAL token `age` interval.
@@ -675,21 +837,6 @@ impl UniversalBuilder {
             weight,
             UniversalArc::default().with_timing(ArcTiming::age(age)),
         );
-    }
-
-    /// Add a labeled, unbounded place carrying a [`ColorSort`] holding `tokens`.
-    pub fn add_colored_place(
-        &mut self,
-        name: impl Into<String>,
-        label: impl Into<String>,
-        tokens: usize,
-        sort: ColorSort,
-    ) -> PlaceId {
-        self.add_marked_place(
-            name,
-            UniversalPlace::labeled(label).with_color_sort(sort),
-            tokens,
-        )
     }
 
     /// Add a weighted input arc guarded by a three-valued [`BoolExpr`].
@@ -810,9 +957,106 @@ impl UniversalBuilder {
         );
     }
 
-    /// Finish construction and return a [`UniversalModel`] with inferred profiles.
-    pub fn build_model(self) -> UniversalModel {
+    /// Finish construction and return a [`UniversalModel<PL, TL>`] with inferred profiles.
+    pub fn build_model(self) -> UniversalModel<PL, TL>
+    where
+        PL: NodeLabel,
+        TL: NodeLabel,
+    {
         let (net, initial, ()) = self.into_parts();
         UniversalModel::new(net, initial)
+    }
+}
+
+impl UniversalBuilder {
+    /// Add a labeled, unbounded place holding `tokens`.
+    pub fn add_labeled_place(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        tokens: usize,
+    ) -> PlaceId {
+        self.add_marked_place(name, UniversalPlace::labeled(label), tokens)
+    }
+
+    /// Add a labeled, bounded place holding `tokens` with overflow `policy`.
+    pub fn add_bounded_place(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        tokens: usize,
+        capacity: usize,
+        policy: CapacityPolicy,
+    ) -> PlaceId {
+        let kind = UniversalPlace::labeled(label).with_capacity(Some(capacity), policy);
+        self.add_marked_place(name, kind, tokens)
+    }
+
+    /// Add a labeled transition with priority `0`.
+    pub fn add_labeled_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+    ) -> TransitionId {
+        self.add_transition(name, UniversalTransition::labeled(label))
+    }
+
+    /// Add a labeled transition with an explicit static `priority`.
+    pub fn add_priority_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        priority: i32,
+    ) -> TransitionId {
+        self.add_transition(
+            name,
+            UniversalTransition::labeled(label).with_priority(priority),
+        )
+    }
+
+    /// Add a labeled transition carrying a GTSPN [`TimingSpec`].
+    pub fn add_timed_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        timing: TimingSpec,
+    ) -> TransitionId {
+        self.add_transition(name, UniversalTransition::labeled(label).with_timing(timing))
+    }
+
+    /// Add a labeled transition carrying a validated stochastic [`Distribution`],
+    /// copying `priority` when `distribution` is [`Distribution::Immediate`].
+    pub fn add_stochastic_transition(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        distribution: Distribution,
+    ) -> Result<TransitionId, DistributionError> {
+        let priority = match distribution {
+            Distribution::Immediate { priority, .. } => priority,
+            _ => 0,
+        };
+        let (timing, _) = TimingSpec::from_distribution(distribution)?;
+        Ok(self.add_transition(
+            name,
+            UniversalTransition::labeled(label)
+                .with_priority(priority)
+                .with_timing(timing),
+        ))
+    }
+
+    /// Add a labeled, unbounded place carrying a [`ColorSort`] holding `tokens`.
+    pub fn add_colored_place(
+        &mut self,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        tokens: usize,
+        sort: ColorSort,
+    ) -> PlaceId {
+        self.add_marked_place(
+            name,
+            UniversalPlace::labeled(label).with_color_sort(sort),
+            tokens,
+        )
     }
 }

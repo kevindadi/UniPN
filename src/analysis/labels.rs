@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::analysis::{ActionTransition, ReachabilityGraph};
+use crate::analysis::{ActionTransition, ReachabilityGraph, StateGraph};
 use crate::net::{Marking, Net, Place, PlaceId, Transition, TransitionId};
 
 /// Group items by label, in order of first appearance.
@@ -95,6 +95,25 @@ where
     I: IntoIterator<Item = L>,
 {
     let fired = graph.fired_transitions();
+    partition_transitions(net, labels)
+        .into_iter()
+        .filter(|(_, members)| !members.iter().any(|t| fired.contains(t)))
+        .collect()
+}
+
+/// Generic counterpart of [`unfired_labels`] operating on any [`StateGraph`].
+pub fn unfired_labels_in<PK, TK, AK, G, L, I>(
+    net: &Net<PK, TK, AK>,
+    graph: &G,
+    labels: impl Fn(&Transition<TK>) -> I,
+) -> Vec<(L, Vec<TransitionId>)>
+where
+    G: StateGraph,
+    G::Action: ActionTransition,
+    L: Clone + Eq + Hash,
+    I: IntoIterator<Item = L>,
+{
+    let fired = graph.fired_transition_set();
     partition_transitions(net, labels)
         .into_iter()
         .filter(|(_, members)| !members.iter().any(|t| fired.contains(t)))

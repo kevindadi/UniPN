@@ -11,7 +11,7 @@ use crate::net::{ArcDir, Marking, PlaceId, PlaceTokens, TokenBag};
 
 use super::expr::{ConcreteVal, DataVal, Expr, GuardResult, Val, eval_expr_with_params, eval_guard_with_params};
 use super::hlpn::{ColorSort, TokenPattern};
-use super::lpn::{UniversalModel, UniversalNet};
+use super::lpn::{NodeLabel, UniversalModel, UniversalNet};
 use super::profile::ProfileFlag;
 use super::validate::ValidationError;
 
@@ -237,14 +237,14 @@ fn eval_non_neg_usize(expr: &Expr, params: &BTreeMap<String, Val>) -> Result<usi
     }
 }
 
-impl UniversalModel {
+impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
     /// Instantiate all symbolic parameters in `self` with `valuation`, validating
     /// parameter sorts, domain bounds, constraints, evaluated markings, capacities,
     /// intervals, and arc weights, and clearing `ProfileFlag::Parametric`.
     pub fn instantiate(
         &self,
         valuation: &BTreeMap<String, DataVal>,
-    ) -> Result<UniversalModel, InstantiationError> {
+    ) -> Result<UniversalModel<PL, TL>, InstantiationError> {
         let mut scalar_params: BTreeMap<String, Val> = BTreeMap::new();
         let mut concrete_params: BTreeMap<String, ConcreteVal> = BTreeMap::new();
 

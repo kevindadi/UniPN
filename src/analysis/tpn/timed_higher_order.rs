@@ -62,16 +62,16 @@ impl From<Overflow> for TimedHigherOrderError {
 ///
 /// Static untimed preemption priority is always disabled inside this adapter
 /// because untimed priority cannot preempt dense-time interval feasibility.
-pub struct TimedHigherOrderSpace<'a> {
-    model: &'a UniversalModel,
-    view: HigherOrderNetView<'a>,
+pub struct TimedHigherOrderSpace<'a, PL = String, TL = String> {
+    model: &'a UniversalModel<PL, TL>,
+    view: HigherOrderNetView<'a, PL, TL>,
     newly_enabled: NewlyEnabled,
 }
 
-impl<'a> TimedHigherOrderSpace<'a> {
+impl<'a, PL, TL> TimedHigherOrderSpace<'a, PL, TL> {
     /// Validate `model` and construct a joint timed higher-order adapter.
     pub fn new(
-        model: &'a UniversalModel,
+        model: &'a UniversalModel<PL, TL>,
         mut ho_config: HigherOrderConfig,
         newly_enabled: NewlyEnabled,
     ) -> Result<Self, HigherOrderError> {
@@ -118,7 +118,7 @@ impl<'a> TimedHigherOrderSpace<'a> {
     }
 }
 
-impl TransitionSystem for TimedHigherOrderSpace<'_> {
+impl<PL, TL> TransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
     type State = HigherOrderStateClass;
     type Action = FiredMode;
 
@@ -169,8 +169,8 @@ impl TransitionSystem for TimedHigherOrderSpace<'_> {
 }
 
 /// Explore the joint dense-time + higher-order state-class graph of `model`.
-pub fn timed_higher_order_graph(
-    model: &UniversalModel,
+pub fn timed_higher_order_graph<PL, TL>(
+    model: &UniversalModel<PL, TL>,
     analysis: &AnalysisConfig,
     ho: HigherOrderConfig,
     newly_enabled: NewlyEnabled,
@@ -184,7 +184,7 @@ pub fn timed_higher_order_graph(
     Ok(graph)
 }
 
-impl UniversalModel {
+impl<PL, TL> UniversalModel<PL, TL> {
     /// Explore this model with joint dense-time DBM and higher-order (DPN /
     /// numeric-token CPN) semantics under binding-level clocks.
     pub fn explore_timed_higher_order(
