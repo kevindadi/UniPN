@@ -168,6 +168,44 @@ impl<PL, TL> TransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
     }
 }
 
+impl<PL, TL> crate::analysis::ObservableTransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
+    type Event = crate::analysis::StepDiagnostic;
+
+    fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
+        &self,
+        state: &Self::State,
+        action: &Self::Action,
+        observer: &mut O,
+    ) -> Option<Self::State> {
+        if !self.is_firable(state, action) {
+            return None;
+        }
+        let next = self.fire_action(state, action);
+        if next.is_none() {
+            observer.on_event(crate::analysis::StepDiagnostic::TimedOverflow {
+                transition: action.transition,
+            });
+        }
+        next
+    }
+}
+
+/// Explore the joint dense-time + higher-order state-class graph of `model`
+/// using any pluggable [`StateExplorer`](crate::analysis::StateExplorer).
+pub fn timed_higher_order_graph_with<'a, PL, TL, E>(
+    model: &'a UniversalModel<PL, TL>,
+    ho: HigherOrderConfig,
+    newly_enabled: NewlyEnabled,
+    explorer: &E,
+) -> Result<Result<E::Graph, E::Error>, TimedHigherOrderError>
+where
+    E: crate::analysis::StateExplorer<TimedHigherOrderSpace<'a, PL, TL>>,
+{
+    let space = TimedHigherOrderSpace::new(model, ho, newly_enabled)?;
+    let initial = space.initial_class()?;
+    Ok(explorer.explore(&space, initial))
+}
+
 /// Explore the joint dense-time + higher-order state-class graph of `model`.
 pub fn timed_higher_order_graph<PL, TL>(
     model: &UniversalModel<PL, TL>,

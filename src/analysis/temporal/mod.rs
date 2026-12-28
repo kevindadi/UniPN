@@ -9,11 +9,15 @@ mod ltl;
 pub mod traits;
 mod vacuity;
 
-pub use ast::{CtlFormula, FairnessConstraint, LassoTrace, LtlFormula, TemporalCheckResult};
+pub use ast::{
+    CtlFormula, FairnessConstraint, FairnessExpr, LassoTrace, LtlFormula, PastLtlFormula,
+    TemporalCheckResult,
+};
 pub use ctl::{check_ctl, check_ctl_graph};
 pub use explain::{explain_ctl, explain_ltl};
 pub use ltl::{check_ltl, check_ltl_graph};
 pub use traits::{
-    AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker, CtlChecker, FnAtomEvaluator, LtlChecker,
-    TemporalError,
+    ActionAtomEvaluator, AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker,
+    BuiltinPastLtlChecker, CtlChecker, FnAtomEvaluator, FnStepAtomEvaluator, LtlChecker,
+    PastLtlChecker, TemporalError,
 };

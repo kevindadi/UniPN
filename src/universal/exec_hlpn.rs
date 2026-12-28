@@ -111,6 +111,20 @@ impl AsRef<Marking<TokenBag<DataVal>>> for HigherOrderState {
     }
 }
 
+impl crate::net::CountMarkingView for HigherOrderState {
+    fn num_places(&self) -> usize {
+        self.marking.num_places()
+    }
+
+    fn tokens_opt(&self, place: PlaceId) -> Option<usize> {
+        self.marking.tokens_opt(place)
+    }
+
+    fn is_empty_at(&self, place: PlaceId) -> bool {
+        self.marking.is_empty_at(place)
+    }
+}
+
 /// How [`HigherOrderNetView`] handles an integer variable update outside its
 /// declared `[lo, hi]` domain in `data_store.domains`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -712,12 +726,16 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
         order.into_iter().map(|i| slots[i].take().unwrap()).collect()
     }
 
-    fn insert_with_capacity(
+    fn insert_with_capacity_observed<
+        O: crate::analysis::StepObserver<crate::analysis::StepDiagnostic>,
+    >(
         &self,
         bag: &mut TokenBag<DataVal>,
         place: PlaceId,
+        transition: TransitionId,
         val: DataVal,
         count: usize,
+        observer: &mut O,
     ) -> bool {
         if count == 0 {
             return true;
@@ -731,6 +749,15 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             CapacityPolicy::Clamp => {
                 let allowed = match cap {
                     Some(limit) if current > limit => {
+                        observer.on_event(crate::analysis::StepDiagnostic::CapacityClamp(
+                            crate::analysis::CapacityClampEvent {
+                                place,
+                                transition,
+                                pre_tokens: current,
+                                added: count,
+                                capacity: limit,
+                            },
+                        ));
                         // Match `UniversalNet::add_with_policy` clamping semantics
                         // when an initial marking already exceeds capacity.
                         let mut excess = current - limit;
@@ -745,7 +772,20 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                         }
                         0
                     }
-                    Some(limit) => limit.saturating_sub(current).min(count),
+                    Some(limit) => {
+                        if current.saturating_add(count) > limit {
+                            observer.on_event(crate::analysis::StepDiagnostic::CapacityClamp(
+                                crate::analysis::CapacityClampEvent {
+                                    place,
+                                    transition,
+                                    pre_tokens: current,
+                                    added: count,
+                                    capacity: limit,
+                                },
+                            ));
+                        }
+                        limit.saturating_sub(current).min(count)
+                    }
                     None => count,
                 };
                 bag.insert(val, allowed);
@@ -858,7 +898,15 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
         })
     }
 
-    fn apply_domain_policy(&self, name: &str, value: DataVal) -> Option<DataVal> {
+    fn apply_domain_policy_observed<
+        O: crate::analysis::StepObserver<crate::analysis::StepDiagnostic>,
+    >(
+        &self,
+        transition: TransitionId,
+        name: &str,
+        value: DataVal,
+        observer: &mut O,
+    ) -> Option<DataVal> {
         let Some(&(lo, hi)) = self.model.data_store.domains.get(name) else {
             return Some(value);
         };
@@ -868,79 +916,25 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                 DomainOverflowPolicy::Clamp => Some(DataVal::Int(n.clamp(lo, hi))),
                 DomainOverflowPolicy::Unknown => {
                     self.domain_widened_to_unknown.set(true);
+                    observer.on_event(crate::analysis::StepDiagnostic::DomainWidened {
+                        transition,
+                        var: name.to_string(),
+                    });
                     Some(DataVal::Unknown)
                 }
             },
             other => Some(other),
         }
     }
-}
 
-impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
-    type State = HigherOrderState;
-    type Action = FiredMode;
-
-    fn enabled_actions(&self, state: &Self::State) -> Vec<Self::Action> {
-        let mut best_priority: Option<i32> = None;
-        let mut actions = Vec::new();
-
-        for transition in &self.model.net.transitions {
-            if !self.check_inhibitors(&state.marking, transition.id) {
-                continue;
-            }
-            let reqs = self.collect_requirements(transition.id);
-            let mut input_rem = state.marking.0.clone();
-            let mut binding = BTreeMap::new();
-            let mut wildcards = Vec::new();
-            let mut modes = BTreeSet::new();
-            self.backtrack_requirements(
-                transition.id,
-                &reqs,
-                0,
-                state,
-                &mut input_rem,
-                &mut binding,
-                &mut wildcards,
-                &mut modes,
-            );
-
-            let mut valid_modes = Vec::new();
-            for mode in modes {
-                if self.fire_action(state, &mode).is_some() {
-                    valid_modes.push(mode);
-                }
-            }
-
-            if valid_modes.is_empty() {
-                continue;
-            }
-
-            if self.config.enforce_priority {
-                let prio = transition.kind.priority;
-                match best_priority {
-                    None => {
-                        best_priority = Some(prio);
-                        actions.extend(valid_modes);
-                    }
-                    Some(best) if prio > best => {
-                        best_priority = Some(prio);
-                        actions.clear();
-                        actions.extend(valid_modes);
-                    }
-                    Some(best) if prio == best => {
-                        actions.extend(valid_modes);
-                    }
-                    Some(_) => {}
-                }
-            } else {
-                actions.extend(valid_modes);
-            }
-        }
-
-        actions
-    }
-
-    fn fire_action(&self, state: &Self::State, mode: &Self::Action) -> Option<Self::State> {
+    fn fire_action_observed_inner<
+        O: crate::analysis::StepObserver<crate::analysis::StepDiagnostic>,
+    >(
+        &self,
+        state: &HigherOrderState,
+        mode: &FiredMode,
+        observer: &mut O,
+    ) -> Option<HigherOrderState> {
         let transition = mode.transition;
         if transition.index() >= self.model.net.num_transitions() {
             return None;
@@ -1079,15 +1073,24 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
                     {
                         return None;
                     }
-                    if !self.insert_with_capacity(&mut next_marking.0[p_idx], arc.place, val, mult) {
+                    if !self.insert_with_capacity_observed(
+                        &mut next_marking.0[p_idx],
+                        arc.place,
+                        transition,
+                        val,
+                        mult,
+                        observer,
+                    ) {
                         return None;
                     }
                 }
-            } else if !self.insert_with_capacity(
+            } else if !self.insert_with_capacity_observed(
                 &mut next_marking.0[p_idx],
                 arc.place,
+                transition,
                 DataVal::Unit,
                 arc.weight,
+                observer,
             ) {
                 return None;
             }
@@ -1104,7 +1107,14 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
                 {
                     return None;
                 }
-                if !self.insert_with_capacity(&mut next_marking.0[to_idx], to, val.clone(), *cnt) {
+                if !self.insert_with_capacity_observed(
+                    &mut next_marking.0[to_idx],
+                    to,
+                    transition,
+                    val.clone(),
+                    *cnt,
+                    observer,
+                ) {
                     return None;
                 }
             }
@@ -1133,7 +1143,7 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
             }
         }
         for (name, val) in pending_updates {
-            let checked = self.apply_domain_policy(&name, val)?;
+            let checked = self.apply_domain_policy_observed(transition, &name, val, observer)?;
             next_vars.insert(name, checked);
         }
         for arc in self.model.net.arcs_for(transition) {
@@ -1149,11 +1159,101 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
 
         if guard_res == GuardResult::Unknown {
             self.unknown_guard_admitted.set(true);
+            observer.on_event(crate::analysis::StepDiagnostic::UnknownGuardAdmitted { transition });
         }
         Some(HigherOrderState {
             marking: next_marking,
             vars: next_vars,
         })
+    }
+}
+
+impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
+    type State = HigherOrderState;
+    type Action = FiredMode;
+
+    fn enabled_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        let mut best_priority: Option<i32> = None;
+        let mut actions = Vec::new();
+
+        for transition in &self.model.net.transitions {
+            if !self.check_inhibitors(&state.marking, transition.id) {
+                continue;
+            }
+            let reqs = self.collect_requirements(transition.id);
+            let mut input_rem = state.marking.0.clone();
+            let mut binding = BTreeMap::new();
+            let mut wildcards = Vec::new();
+            let mut modes = BTreeSet::new();
+            self.backtrack_requirements(
+                transition.id,
+                &reqs,
+                0,
+                state,
+                &mut input_rem,
+                &mut binding,
+                &mut wildcards,
+                &mut modes,
+            );
+
+            let mut valid_modes = Vec::new();
+            for mode in modes {
+                if self.fire_action(state, &mode).is_some() {
+                    valid_modes.push(mode);
+                }
+            }
+
+            if valid_modes.is_empty() {
+                continue;
+            }
+
+            if self.config.enforce_priority {
+                let prio = transition.kind.priority;
+                match best_priority {
+                    None => {
+                        best_priority = Some(prio);
+                        actions.extend(valid_modes);
+                    }
+                    Some(best) if prio > best => {
+                        best_priority = Some(prio);
+                        actions.clear();
+                        actions.extend(valid_modes);
+                    }
+                    Some(best) if prio == best => {
+                        actions.extend(valid_modes);
+                    }
+                    Some(_) => {}
+                }
+            } else {
+                actions.extend(valid_modes);
+            }
+        }
+
+        actions
+    }
+
+    fn fire_action(&self, state: &Self::State, mode: &Self::Action) -> Option<Self::State> {
+        self.fire_action_observed_inner(state, mode, &mut ())
+    }
+}
+
+impl<PL, TL> crate::analysis::ObservableTransitionSystem for HigherOrderNetView<'_, PL, TL> {
+    type Event = crate::analysis::StepDiagnostic;
+
+    fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
+        &self,
+        state: &Self::State,
+        action: &Self::Action,
+        observer: &mut O,
+    ) -> Option<Self::State> {
+        let prev_cap = self.binding_cap_hit.get();
+        let next = self.fire_action_observed_inner(state, action, observer);
+        if !prev_cap && self.binding_cap_hit.get() {
+            observer.on_event(crate::analysis::StepDiagnostic::BindingCapHit {
+                transition: action.transition,
+            });
+        }
+        next
     }
 }
 
@@ -1413,7 +1513,13 @@ fn evaluate_higher_order_query<S, PL, TL>(
                 }
             }
         }
-        QuerySpec::Ctl { .. } | QuerySpec::Ltl { .. } | QuerySpec::Raw { .. } => BackendResult {
+        QuerySpec::Ctl { .. }
+        | QuerySpec::Ltl { .. }
+        | QuerySpec::Raw { .. }
+        | QuerySpec::BoundedReachability { .. }
+        | QuerySpec::SteadyState { .. }
+        | QuerySpec::TransientProb { .. }
+        | QuerySpec::ParamSynthesis { .. } => BackendResult {
             backend: backend_id.to_string(),
             verdict: BackendVerdict::Unsupported,
             witness: Vec::new(),
@@ -1445,6 +1551,14 @@ impl PnBackend for BuiltinHigherOrderBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        self.verify_generic(model, query)
+    }
+
+    fn verify_labeled<PL: Clone + super::lpn::NodeLabel, TL: Clone + super::lpn::NodeLabel>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
         self.verify_generic(model, query)
     }
 }

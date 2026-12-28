@@ -116,6 +116,14 @@ pub fn explain_ltl<A>(
                 fmt_atom(enabled),
                 fmt_atom(taken)
             ),
+            FairnessConstraint::JusticeExpr { expr } => {
+                format!("infinitely often {}", expr.format(&fmt_atom))
+            }
+            FairnessConstraint::CompassionExpr { enabled, taken } => format!(
+                "if infinitely often {} then infinitely often {}",
+                enabled.format(&fmt_atom),
+                taken.format(&fmt_atom)
+            ),
         })
         .collect();
     format!("{body} (under fairness: {})", fair_parts.join("; "))

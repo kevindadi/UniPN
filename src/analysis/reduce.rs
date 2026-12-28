@@ -9,9 +9,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{Marking, Net, PlaceId, TransitionId};
+use crate::net::{ArcDir, Marking, Net, PlaceId, TransitionId};
 use crate::universal::{
-    TokenInit, UniversalArc, UniversalModel, UniversalPlace, UniversalTransition,
+    NodeLabel, ProfileFlag, TokenInit, UnipnProfile, UniversalArc, UniversalModel, UniversalPlace,
+    UniversalTransition,
 };
 
 /// Places and transitions that a [`NetReducer`] must preserve verbatim because
@@ -141,5 +142,316 @@ impl<PL, TL> UniversalModel<PL, TL> {
             removed_places: out.removed_places,
             removed_transitions: out.removed_transitions,
         }
+    }
+
+    /// Apply a profile-aware [`ModelReducer`] to this model.
+    pub fn reduce_model_with<R: ModelReducer<PL, TL>>(
+        &self,
+        reducer: &R,
+        preserved: &PreservedSet,
+    ) -> ModelReduction<PL, TL> {
+        reducer.reduce_model(self, preserved)
+    }
+}
+
+/// Profile-aware structural reducer operating on full [`UniversalModel<PL, TL>`]
+/// instances (inspecting `profiles`, `data_store`, and `param_spec` before
+/// applying rewrites so timed, stochastic, colored, or parametric semantics are
+/// never corrupted silently).
+pub trait ModelReducer<PL = String, TL = String> {
+    /// Profile flags that this reducer handles soundly.
+    fn supported_profiles(&self) -> UnipnProfile;
+
+    /// Reduce `model` while keeping every node in `preserved` intact.
+    fn reduce_model(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        preserved: &PreservedSet,
+    ) -> ModelReduction<PL, TL>;
+}
+
+/// One composable profile-aware structural reduction rule.
+pub trait ReductionRule<PL = String, TL = String> {
+    /// Human-readable rule identifier.
+    fn name(&self) -> &'static str;
+
+    /// Profile flags under which this rule is sound.
+    fn supported_profiles(&self) -> UnipnProfile;
+
+    /// Apply one step of this rule, returning `None` if no reduction applies
+    /// (or if `model.profiles` is outside [`Self::supported_profiles`]).
+    fn apply(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        preserved: &PreservedSet,
+    ) -> Option<ModelReduction<PL, TL>>;
+}
+
+fn identity_model_reduction<PL: Clone, TL: Clone>(
+    model: &UniversalModel<PL, TL>,
+) -> ModelReduction<PL, TL> {
+    let place_map = (0..model.net.num_places())
+        .map(|i| Some(PlaceId(i)))
+        .collect();
+    let transition_map = (0..model.net.num_transitions())
+        .map(|i| Some(TransitionId(i)))
+        .collect();
+    ModelReduction {
+        model: model.clone(),
+        place_map,
+        transition_map,
+        removed_places: 0,
+        removed_transitions: 0,
+    }
+}
+
+fn compose_opt_place_map(
+    prev: &[Option<PlaceId>],
+    step: &[Option<PlaceId>],
+) -> Vec<Option<PlaceId>> {
+    prev.iter()
+        .map(|opt| opt.and_then(|p| step.get(p.index()).copied().flatten()))
+        .collect()
+}
+
+fn compose_opt_trans_map(
+    prev: &[Option<TransitionId>],
+    step: &[Option<TransitionId>],
+) -> Vec<Option<TransitionId>> {
+    prev.iter()
+        .map(|opt| opt.and_then(|t| step.get(t.index()).copied().flatten()))
+        .collect()
+}
+
+fn profile_covered_by(active: UnipnProfile, supported: UnipnProfile) -> bool {
+    active.flags().iter().all(|&f| supported.contains(f))
+}
+
+/// Composable fixed-point pipeline executing profile-checked [`ReductionRule`]s.
+pub struct ReductionPipeline<PL = String, TL = String> {
+    rules: Vec<Box<dyn ReductionRule<PL, TL>>>,
+    max_rounds: usize,
+}
+
+impl<PL, TL> Default for ReductionPipeline<PL, TL> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<PL, TL> ReductionPipeline<PL, TL> {
+    /// Create an empty pipeline with a default cap of 8 fixed-point rounds.
+    pub fn new() -> Self {
+        Self {
+            rules: Vec::new(),
+            max_rounds: 8,
+        }
+    }
+
+    /// Override the maximum number of fixed-point rounds.
+    pub fn with_max_rounds(mut self, max_rounds: usize) -> Self {
+        self.max_rounds = max_rounds;
+        self
+    }
+
+    /// Register a [`ReductionRule`] in execution order.
+    pub fn add_rule(&mut self, rule: Box<dyn ReductionRule<PL, TL>>) {
+        self.rules.push(rule);
+    }
+}
+
+impl<PL: Clone, TL: Clone> ModelReducer<PL, TL> for ReductionPipeline<PL, TL> {
+    fn supported_profiles(&self) -> UnipnProfile {
+        let mut iter = self.rules.iter().map(|r| r.supported_profiles());
+        let Some(first) = iter.next() else {
+            return UnipnProfile::default();
+        };
+        iter.fold(first, |acc, p| {
+            ProfileFlag::ALL
+                .iter()
+                .copied()
+                .filter(|&f| acc.contains(f) && p.contains(f))
+                .fold(UnipnProfile::default(), |u, f| u | f)
+        })
+    }
+
+    fn reduce_model(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        preserved: &PreservedSet,
+    ) -> ModelReduction<PL, TL> {
+        let orig_p = model.net.num_places();
+        let orig_t = model.net.num_transitions();
+        let mut cur = model.clone();
+        let mut cur_preserved = preserved.clone();
+        let mut acc_pmap: Vec<Option<PlaceId>> = (0..orig_p).map(|i| Some(PlaceId(i))).collect();
+        let mut acc_tmap: Vec<Option<TransitionId>> =
+            (0..orig_t).map(|i| Some(TransitionId(i))).collect();
+
+        for _ in 0..self.max_rounds {
+            let mut changed = false;
+            for rule in &self.rules {
+                if !profile_covered_by(cur.profiles, rule.supported_profiles()) {
+                    continue;
+                }
+                if let Some(step) = rule.apply(&cur, &cur_preserved) {
+                    let mut next_preserved = PreservedSet::new();
+                    for &p in &cur_preserved.places {
+                        if let Some(Some(np)) = step.place_map.get(p.index()) {
+                            next_preserved.preserve_place(*np);
+                        }
+                    }
+                    for &t in &cur_preserved.transitions {
+                        if let Some(Some(nt)) = step.transition_map.get(t.index()) {
+                            next_preserved.preserve_transition(*nt);
+                        }
+                    }
+                    acc_pmap = compose_opt_place_map(&acc_pmap, &step.place_map);
+                    acc_tmap = compose_opt_trans_map(&acc_tmap, &step.transition_map);
+                    cur = step.model;
+                    cur_preserved = next_preserved;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let removed_places = orig_p.saturating_sub(cur.net.num_places());
+        let removed_transitions = orig_t.saturating_sub(cur.net.num_transitions());
+        if removed_places == 0 && removed_transitions == 0 {
+            return identity_model_reduction(model);
+        }
+        ModelReduction {
+            model: cur,
+            place_map: acc_pmap,
+            transition_map: acc_tmap,
+            removed_places,
+            removed_transitions,
+        }
+    }
+}
+
+/// Sound built-in rule eliminating duplicate unprotected silent transitions
+/// sharing the exact same `(Input, Output, Read, Inhibitor)` arc multiset.
+///
+/// Only runs on `LPN | ExtendedArcs` models (skips `Time`, `ArcTime`,
+/// `Stochastic`, `Color`, `Data`, `Priority`, and `Parametric`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DuplicateSilentTransitionRule;
+
+impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> ReductionRule<PL, TL>
+    for DuplicateSilentTransitionRule
+{
+    fn name(&self) -> &'static str {
+        "duplicate_silent_transition"
+    }
+
+    fn supported_profiles(&self) -> UnipnProfile {
+        UnipnProfile::LPN | ProfileFlag::ExtendedArcs
+    }
+
+    fn apply(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        preserved: &PreservedSet,
+    ) -> Option<ModelReduction<PL, TL>> {
+        if !profile_covered_by(
+            model.profiles,
+            <Self as ReductionRule<PL, TL>>::supported_profiles(self),
+        ) {
+            return None;
+        }
+        let mut seen: std::collections::BTreeSet<Vec<(usize, u8, usize)>> =
+            std::collections::BTreeSet::new();
+        let mut drop_trans = vec![false; model.net.num_transitions()];
+        let mut dropped_any = false;
+
+        for t in &model.net.transitions {
+            if preserved.is_transition_preserved(t.id)
+                || !t.kind.label.is_silent()
+                || t.kind.data.is_some()
+                || t.kind.timing.is_some()
+                || t.kind.priority != 0
+            {
+                continue;
+            }
+            let mut sig = Vec::new();
+            let mut linear_ok = true;
+            for arc in model.net.arcs_for(t.id) {
+                if arc.kind.data.is_some() || arc.kind.timing.is_some() {
+                    linear_ok = false;
+                    break;
+                }
+                let dir_tag = match arc.direction {
+                    ArcDir::Input => 0u8,
+                    ArcDir::Output => 1u8,
+                    ArcDir::Read => 2u8,
+                    ArcDir::Inhibitor => 3u8,
+                    ArcDir::Reset | ArcDir::Broadcast { .. } => {
+                        linear_ok = false;
+                        break;
+                    }
+                };
+                sig.push((arc.place.index(), dir_tag, arc.weight));
+            }
+            if !linear_ok {
+                continue;
+            }
+            sig.sort_unstable();
+            if !seen.insert(sig) {
+                drop_trans[t.id.index()] = true;
+                dropped_any = true;
+            }
+        }
+
+        if !dropped_any {
+            return None;
+        }
+
+        let place_map: Vec<Option<PlaceId>> = (0..model.net.num_places())
+            .map(|i| Some(PlaceId(i)))
+            .collect();
+        let mut transition_map = vec![None; model.net.num_transitions()];
+        let mut new_transitions = Vec::new();
+        for t in &model.net.transitions {
+            if drop_trans[t.id.index()] {
+                continue;
+            }
+            let new_id = TransitionId(new_transitions.len());
+            transition_map[t.id.index()] = Some(new_id);
+            let mut nt = t.clone();
+            nt.id = new_id;
+            new_transitions.push(nt);
+        }
+        let new_arcs: Vec<_> = model
+            .net
+            .arcs()
+            .iter()
+            .filter_map(|arc| {
+                let new_t = transition_map[arc.transition.index()]?;
+                let mut na = arc.clone();
+                na.transition = new_t;
+                Some(na)
+            })
+            .collect();
+        let removed_transitions = model.net.num_transitions() - new_transitions.len();
+        let new_net = Net::from_parts(model.net.places.clone(), new_transitions, new_arcs);
+        let new_model = UniversalModel {
+            net: new_net,
+            initial: model.initial.clone(),
+            profiles: model.profiles,
+            data_store: model.data_store.clone(),
+            param_spec: model.param_spec.clone(),
+            degradations: model.degradations.clone(),
+        };
+        Some(ModelReduction {
+            model: new_model,
+            place_map,
+            transition_map,
+            removed_places: 0,
+            removed_transitions,
+        })
     }
 }

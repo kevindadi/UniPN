@@ -416,6 +416,48 @@ impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
     }
 }
 
+impl<PL, TL> crate::analysis::ObservableTransitionSystem for StateClassSpace<'_, PL, TL> {
+    type Event = crate::analysis::StepDiagnostic;
+
+    fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
+        &self,
+        state: &Self::State,
+        action: &Self::Action,
+        observer: &mut O,
+    ) -> Option<Self::State> {
+        let key = InstanceKey {
+            transition: *action,
+            instance: 0,
+        };
+        if !self.is_firable(state, key) {
+            return None;
+        }
+        let res = self.fire_instance(state, key);
+        if res.is_none() {
+            observer.on_event(crate::analysis::StepDiagnostic::TimedOverflow {
+                transition: *action,
+            });
+        }
+        res
+    }
+}
+
+/// Explore the state-class reachability graph of `net` from `initial` under
+/// `semantics` using any pluggable [`StateExplorer`](crate::analysis::StateExplorer).
+pub fn state_class_graph_with<'a, PL, TL, E>(
+    net: &'a UniversalNet<PL, TL>,
+    initial: Marking,
+    semantics: TpnSemantics,
+    explorer: &E,
+) -> Result<Result<E::Graph, E::Error>, Overflow>
+where
+    E: crate::analysis::StateExplorer<StateClassSpace<'a, PL, TL>>,
+{
+    let space = StateClassSpace::new(net, semantics);
+    let initial_class = space.initial_class(&initial)?;
+    Ok(explorer.explore(&space, initial_class))
+}
+
 /// Build the state-class reachability graph of `net` from `initial` under
 /// `semantics`, reusing the generic explorer.
 ///

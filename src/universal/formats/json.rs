@@ -2,15 +2,85 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use super::super::codec::{CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, UnipnJsonEnvelope};
-use super::super::lpn::UniversalModel;
+use super::super::lpn::{NodeLabel, UniversalModel};
 use super::super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
 /// Lossless JSON codec serializing [`UnipnJsonEnvelope`] (`unipn-model/2`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonCodec;
 
-fn build_json_id_map(model: &UniversalModel) -> IdMap {
+#[derive(Serialize)]
+struct UnipnJsonEnvelopeRef<'a, PL, TL> {
+    schema: &'static str,
+    model: &'a UniversalModel<PL, TL>,
+}
+
+impl JsonCodec {
+    /// Losslessly export a strongly-typed [`UniversalModel<PL, TL>`] without
+    /// erasing domain label payloads.
+    pub fn export_typed<PL, TL>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+    ) -> Result<(String, IdMap, DegradationReport), CodecError>
+    where
+        PL: Serialize + NodeLabel,
+        TL: Serialize + NodeLabel,
+    {
+        model.validate().map_err(|err| CodecError::InvalidModel {
+            detail: err.to_string(),
+        })?;
+        let id_map = build_json_id_map(model);
+        let envelope = UnipnJsonEnvelopeRef {
+            schema: UNIPN_MODEL_SCHEMA,
+            model,
+        };
+        let encoded = serde_json::to_string_pretty(&envelope).map_err(|err| {
+            CodecError::InvalidModel {
+                detail: err.to_string(),
+            }
+        })?;
+        Ok((encoded, id_map, DegradationReport::new()))
+    }
+
+    /// Losslessly import a strongly-typed [`UniversalModel<PL, TL>`] from JSON.
+    pub fn import_typed<PL, TL>(
+        &self,
+        input: &str,
+    ) -> Result<(UniversalModel<PL, TL>, IdMap, DegradationReport), CodecError>
+    where
+        PL: for<'de> Deserialize<'de> + NodeLabel,
+        TL: for<'de> Deserialize<'de> + NodeLabel,
+    {
+        let envelope: UnipnJsonEnvelope<PL, TL> =
+            serde_json::from_str(input).map_err(|err| CodecError::ParseError {
+                format: "json",
+                detail: err.to_string(),
+            })?;
+        if envelope.schema != UNIPN_MODEL_SCHEMA {
+            return Err(CodecError::ParseError {
+                format: "json",
+                detail: format!(
+                    "expected schema '{UNIPN_MODEL_SCHEMA}', got '{}'",
+                    envelope.schema
+                ),
+            });
+        }
+        envelope
+            .model
+            .validate()
+            .map_err(|err| CodecError::ParseError {
+                format: "json",
+                detail: err.to_string(),
+            })?;
+        let id_map = build_json_id_map(&envelope.model);
+        Ok((envelope.model, id_map, DegradationReport::new()))
+    }
+}
+
+fn build_json_id_map<PL, TL>(model: &UniversalModel<PL, TL>) -> IdMap {
     let mut id_map = IdMap::new();
     let mut used_places = BTreeSet::new();
     for place in &model.net.places {

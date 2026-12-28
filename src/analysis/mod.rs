@@ -28,33 +28,51 @@ mod hash;
 pub mod invariants;
 pub mod labels;
 pub mod obligations;
+pub mod observe;
 pub mod por;
 pub mod reduce;
 pub mod refinement;
+pub mod structural;
 pub mod temporal;
 #[cfg(feature = "timed")]
 pub mod tpn;
 
 pub use graph::{
-    BidirStateGraph, BuiltinExplorer, StateExplorer, StateGraph, find_deadlocks_in,
-    unfired_transitions_in,
+    BidirStateGraph, BoundAction, BuiltinExplorer, FnStopCondition, NeverStop, SccDecomposition,
+    StateExplorer, StateGraph, StopCondition, TimedAction, WeightedAction, compute_sccs_in,
+    find_deadlocks_in, unfired_transitions_in,
 };
 pub use obligations::{
     BugKind, ObligationReport, ObligationStateView, ObligationViolation, check_obligations_graph,
 };
-pub use por::{AmpleSelection, PorActionSig, PorGraph, PorSystem, explore_por, select_ample_indices};
+pub use observe::{
+    CapacityClampEvent, ObservableTransitionSystem, StepDiagnostic, StepObserver,
+};
+pub use por::{
+    AmpleSelection, AmpleSelector, DataVarIndependence, IndependenceAmpleSelector,
+    IndependenceRelation, PorActionSig, PorExplorer, PorGraph, PorPreservation, PorSystem,
+    PriorityIndependence, StructuralArcIndependence, UnionIndependence, explore_por,
+    select_ample_indices,
+};
 pub use reduce::{
-    IdentityReducer, ModelReduction, NetReducer, PreservedSet, ReductionOutput,
+    DuplicateSilentTransitionRule, IdentityReducer, ModelReducer, ModelReduction, NetReducer,
+    PreservedSet, ReductionOutput, ReductionPipeline, ReductionRule,
 };
 pub use refinement::{
     DivergenceWitness, StutteringResult, StutteringWitness, check_net_refinement,
     check_stuttering_refinement,
 };
+pub use structural::{
+    LinearConstraint, LinearOptDir, LinearProgram, LinearSense, LinearSolution, LinearSolver,
+    LinearVarSpec, PInvariantProver, StateEquationVerdict, StructuralProperty, StructuralProver,
+    StructuralVerdict, check_state_equation_reachability,
+};
 pub use temporal::{
-    AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker, CtlChecker, CtlFormula,
-    FairnessConstraint, FnAtomEvaluator, LassoTrace, LtlChecker, LtlFormula, TemporalCheckResult,
-    TemporalError, check_ctl, check_ctl_graph, check_ltl, check_ltl_graph, explain_ctl,
-    explain_ltl,
+    ActionAtomEvaluator, AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker,
+    BuiltinPastLtlChecker, CtlChecker, CtlFormula, FairnessConstraint, FairnessExpr,
+    FnAtomEvaluator, FnStepAtomEvaluator, LassoTrace, LtlChecker, LtlFormula, PastLtlChecker,
+    PastLtlFormula, TemporalCheckResult, TemporalError, check_ctl, check_ctl_graph, check_ltl,
+    check_ltl_graph, explain_ctl, explain_ltl,
 };
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -243,6 +261,9 @@ pub struct ReachabilityGraph<S, A = TransitionId> {
     pub initial: usize,
     /// Indices of states with no enabled actions (candidate deadlocks).
     pub blocked: Vec<usize>,
+    /// Sorted, deduplicated indices of unexpanded or partially expanded frontier
+    /// states when exploration halted early (`max_states` or [`StopCondition`]).
+    pub truncated_frontier: Vec<usize>,
     pub truncated: bool,
     /// `preds[i]` is the edge that discovered state `i`; `None` for the initial
     /// state, which is what makes [`ReachabilityGraph::trace_to`] stop.
@@ -263,9 +284,18 @@ impl<S, A> ReachabilityGraph<S, A> {
             edges,
             initial,
             blocked,
+            truncated_frontier: Vec::new(),
             truncated,
             preds,
         }
+    }
+
+    /// Attach a sorted, deduplicated truncation frontier list to this graph.
+    pub fn with_truncated_frontier(mut self, mut frontier: Vec<usize>) -> Self {
+        frontier.sort_unstable();
+        frontier.dedup();
+        self.truncated_frontier = frontier;
+        self
     }
 
     pub fn state_count(&self) -> usize {
@@ -313,17 +343,24 @@ impl<S, A> ReachabilityGraph<S, A> {
     }
 }
 
-/// Explore the reachable state space of any action-generic [`TransitionSystem`].
-pub fn explore_ts<TS: TransitionSystem>(
+/// Explore the reachable state space of any action-generic [`TransitionSystem`]
+/// with an optional early-stopping predicate [`StopCondition`].
+///
+/// Whenever exploration stops due to `config.max_states` or `stop.should_stop`,
+/// `truncated` is set to `true` and all remaining queued or partially expanded
+/// state indices are recorded inside `truncated_frontier`.
+pub fn explore_ts_with_stop<TS: TransitionSystem, SC: StopCondition<TS::State>>(
     sys: &TS,
     initial: TS::State,
     config: &AnalysisConfig,
+    stop: &SC,
 ) -> ReachabilityGraph<TS::State, TS::Action> {
     let mut explorer: Explorer<TS> = Explorer::new(config.max_states);
     let Some((init_idx, _)) = explorer.insert(initial) else {
         return explorer.finish();
     };
     let mut pending = VecDeque::from([init_idx]);
+    let mut truncated_frontier: Vec<usize> = Vec::new();
 
     while let Some(idx) = match config.strategy {
         SearchStrategy::Bfs => pending.pop_front(),
@@ -331,15 +368,28 @@ pub fn explore_ts<TS: TransitionSystem>(
     } {
         let state = explorer.states[idx].clone();
         let enabled = sys.enabled_actions(&state);
-        if enabled.is_empty() {
+        let is_blocked = enabled.is_empty();
+        if is_blocked {
             explorer.blocked.push(idx);
+        }
+        if stop.should_stop(&state, idx, is_blocked) {
+            explorer.truncated = true;
+            if !is_blocked {
+                truncated_frontier.push(idx);
+            }
+            truncated_frontier.extend(pending.drain(..));
+            break;
+        }
+        if is_blocked {
             continue;
         }
+        let mut hit_cap = false;
         for action in enabled {
             let Some(next) = sys.successor_action(&state, &action) else {
                 continue;
             };
             let Some((target, is_new)) = explorer.insert(next) else {
+                hit_cap = true;
                 continue;
             };
             explorer.record_edge(idx, target, action, is_new);
@@ -347,9 +397,26 @@ pub fn explore_ts<TS: TransitionSystem>(
                 pending.push_back(target);
             }
         }
+        if hit_cap {
+            truncated_frontier.push(idx);
+        }
     }
 
-    explorer.finish()
+    if explorer.truncated {
+        truncated_frontier.extend(pending.drain(..));
+        truncated_frontier.sort_unstable();
+        truncated_frontier.dedup();
+    }
+    explorer.finish().with_truncated_frontier(truncated_frontier)
+}
+
+/// Explore the reachable state space of any action-generic [`TransitionSystem`].
+pub fn explore_ts<TS: TransitionSystem>(
+    sys: &TS,
+    initial: TS::State,
+    config: &AnalysisConfig,
+) -> ReachabilityGraph<TS::State, TS::Action> {
+    explore_ts_with_stop(sys, initial, config, &NeverStop)
 }
 
 /// Explore the whole reachable state space from `initial`.
@@ -508,6 +575,7 @@ impl<TS: TransitionSystem> Explorer<TS> {
             edges: self.edges,
             initial: 0,
             blocked: self.blocked,
+            truncated_frontier: Vec::new(),
             truncated: self.truncated,
             preds: self.preds,
         }

@@ -81,7 +81,16 @@ External tool interoperability lives behind two traits and versioned envelopes:
 
 ### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs` (Net-Agnostic Engines & Pluggable Traits)
 
-- **Pluggable analysis contracts**: `StateGraph` / `BidirStateGraph` (implemented by `ReachabilityGraph` and downstream CSR graphs), `StateExplorer` (`BuiltinExplorer`), `NetReducer` (`IdentityReducer` + `UniversalModel::reduce_with`), and `AtomEvaluator` / `CtlChecker` / `LtlChecker` (`BuiltinCtlChecker` / `BuiltinLtlChecker`) allow callers to replace exploration, structural reduction, and Fair-CTL / State-Event LTL checking without duplicating UniPN's model layer.
+- **Multi-formalism generic contracts**:
+  - `CountMarkingView` / `CountMarkingMut` / `TokenStore<T>` / `TokenAlgebra` decouple deadlock checks (`is_deadlock_view`) and semiflow evaluation (`weighted_sum_view`, `weighted_sum_symbolic`) from concrete `Vec<usize>` markings across P/T, DPN, CPN, TPN, and Parametric nets.
+  - `StepObserver<E>` & `ObservableTransitionSystem` emit zero-overhead typed step diagnostics (`CapacityClampEvent`, `StepDiagnostic`) across `UniversalNet`, `HigherOrderNetView`, `StateClassSpace`, and `TimedHigherOrderSpace`.
+  - `UniversalModel::recommended_execution_mode()` and `explore_lpn_with` / `explore_higher_order_with` / `state_class_graph_with` / `timed_higher_order_graph_with` unify pluggable `StateExplorer` dispatch across discrete, higher-order, and dense-time formalisms.
+  - `ExternalCodec::export_labeled`, `JsonCodec::{export_typed, import_typed}`, and `PnBackend::verify_labeled` thread generic `<PL: NodeLabel, TL: NodeLabel>` end-to-end (with extended `QuerySpec` variants for timed, stochastic, and parametric solvers).
+  - `StateGraph` / `BidirStateGraph` (including `truncated_states()`, `compute_sccs_in`, `StopCondition`, `BoundAction`, `WeightedAction`, `TimedAction`).
+  - `IndependenceRelation<S, A>` (`StructuralArcIndependence`, `DataVarIndependence`, `PriorityIndependence`, `UnionIndependence`), `AmpleSelector`, and `PorExplorer` (`Safety` / `Liveness` / `Branching` C4).
+  - `NetReducer` / `ModelReducer` / `ReductionRule` (`ReductionPipeline`, `DuplicateSilentTransitionRule`) with explicit profile soundness gating.
+  - `AtomEvaluator` (batch `eval_state_set`), `ActionAtomEvaluator` (full `&G::Action`), `FairnessExpr` compound fairness, `CtlChecker`, `LtlChecker` (`check_ltl_steps`), and `PastLtlChecker` (`BuiltinPastLtlChecker`).
+  - `LinearSolver` (`check_state_equation_reachability`) and profile-aware `StructuralProver` (`PInvariantProver`).
 
 - **`TransitionSystem` / `explore_ts` / `explore` / `por`**: action-generic BFS/DFS reachability (supporting plain `TransitionId` and binding-carrying `FiredMode`) and Ample-set partial-order reduction (`C0`–`C3`).
 - **`HigherOrderNetView` / `BuiltinHigherOrderBackend`**: executes P/T, DPN, and bounded numeric/colored-token CPN models natively with backtracking binding enumeration, `Broadcast` bag transfer, domain overflow policies, and exact `DegradationReport` tracking.

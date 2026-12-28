@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::{PlaceId, TransitionId};
 
-use super::lpn::UniversalModel;
+use super::lpn::{NodeLabel, UniversalModel};
 use super::profile::{DegradationReport, UnipnProfile};
 
 /// Schema identifier carried by [`UnipnJsonEnvelope`].
@@ -22,16 +22,16 @@ pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/2";
 /// Schema identifier carried by [`UnipnReportEnvelope`].
 pub const UNIPN_REPORT_SCHEMA: &str = "unipn-report/1";
 
-/// Versioned JSON interchange envelope wrapping a [`UniversalModel`].
+/// Versioned JSON interchange envelope wrapping a [`UniversalModel<PL, TL>`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct UnipnJsonEnvelope {
+pub struct UnipnJsonEnvelope<PL = String, TL = String> {
     pub schema: String,
-    pub model: UniversalModel,
+    pub model: UniversalModel<PL, TL>,
 }
 
-impl UnipnJsonEnvelope {
+impl<PL, TL> UnipnJsonEnvelope<PL, TL> {
     /// Wrap `model` with [`UNIPN_MODEL_SCHEMA`].
-    pub fn new(model: UniversalModel) -> Self {
+    pub fn new(model: UniversalModel<PL, TL>) -> Self {
         Self {
             schema: UNIPN_MODEL_SCHEMA.to_string(),
             model,
@@ -192,4 +192,17 @@ pub trait ExternalCodec {
     /// encoded text, the generated [`IdMap`], and any explicit
     /// [`DegradationReport`].
     fn export(&self, model: &UniversalModel) -> Result<(String, IdMap, DegradationReport), CodecError>;
+
+    /// Serialize a custom-labeled [`UniversalModel<PL, TL>`]. Defaults to
+    /// projecting labels via [`UniversalModel::erase_labels`]; codecs such as
+    /// `JsonCodec` can preserve typed payloads directly.
+    fn export_labeled<PL: NodeLabel, TL: NodeLabel>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+    ) -> Result<(String, IdMap, DegradationReport), CodecError>
+    where
+        Self: Sized,
+    {
+        self.export(&model.erase_labels())
+    }
 }

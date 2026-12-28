@@ -11,7 +11,7 @@
 //! deadlocks, so `TimedPlaceKind` implements neither trait; a bound is only
 //! paid where it is used.
 
-use crate::net::{ArcDir, Marking, Net, PlaceId, PlaceTokens};
+use crate::net::{ArcDir, CountMarkingView, Marking, Net, PlaceId, PlaceTokens};
 
 /// A place kind that separates shared resources from control-flow points and
 /// knows where a thread may legitimately come to rest.
@@ -126,17 +126,31 @@ impl<PK: PlaceRole, TK, AK> Net<PK, TK, AK> {
     }
 
     /// The places whose tokens say a thread is stuck: control-flow places that
+    /// are not a thread terminal, evaluated over any [`CountMarkingView`].
+    pub fn blocked_places_view<M: CountMarkingView>(&self, marking: &M) -> Vec<PlaceId> {
+        marking
+            .populated_places()
+            .into_iter()
+            .filter(|&place| !self.is_resource(place) && !self.is_terminal(place))
+            .collect()
+    }
+
+    /// The places whose tokens say a thread is stuck: control-flow places that
     /// are not a thread terminal.
     ///
     /// A resource token is not evidence of anything — an unlocked mutex sits on
     /// its own resource place — and a token on a thread end is a thread that
     /// finished.
     pub fn blocked_places<T: PlaceTokens>(&self, marking: &Marking<T>) -> Vec<PlaceId> {
+        self.blocked_places_view(marking)
+    }
+
+    /// Whether a marking view that has nothing left to fire is a genuine deadlock.
+    pub fn is_deadlock_view<M: CountMarkingView>(&self, marking: &M) -> bool {
         marking
-            .iter_populated()
-            .map(|(place, _)| place)
-            .filter(|&place| !self.is_resource(place) && !self.is_terminal(place))
-            .collect()
+            .populated_places()
+            .into_iter()
+            .any(|place| !self.is_resource(place) && !self.is_terminal(place))
     }
 
     /// Whether a marking that has nothing left to fire is a genuine deadlock.
@@ -145,9 +159,7 @@ impl<PK: PlaceRole, TK, AK> Net<PK, TK, AK> {
     /// gave every lock back also has no enabled transition, and that is a normal
     /// termination.
     pub fn is_deadlock<T: PlaceTokens>(&self, marking: &Marking<T>) -> bool {
-        marking
-            .iter_populated()
-            .any(|(place, _)| !self.is_resource(place) && !self.is_terminal(place))
+        self.is_deadlock_view(marking)
     }
 }
 

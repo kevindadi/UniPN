@@ -207,14 +207,17 @@ impl<PL, TL> UniversalNet<PL, TL> {
     }
 }
 
-impl<PL, TL> Semantics for UniversalNet<PL, TL> {
-    type State = Marking;
-
-    fn can_fire(&self, state: &Self::State, transition: TransitionId) -> bool {
-        self.structurally_enabled(state, transition) && self.capacity_allows(state, transition)
-    }
-
-    fn fire_enabled(&self, state: &Self::State, transition: TransitionId) -> Option<Self::State> {
+impl<PL, TL> UniversalNet<PL, TL> {
+    /// Fire an enabled transition following UniPN's canonical two-phase atomic
+    /// rule, reporting any [`CapacityPolicy::Clamp`] overflows to `observer`.
+    pub fn fire_enabled_observed<
+        O: crate::analysis::StepObserver<crate::analysis::CapacityClampEvent>,
+    >(
+        &self,
+        state: &Marking,
+        transition: TransitionId,
+        observer: &mut O,
+    ) -> Option<Marking> {
         let mut next = state.clone();
         // Phase 1 (pre-removals): Input -> capture/zero Broadcast sources -> Reset.
         self.consume_inputs(&mut next, transition);
@@ -237,7 +240,20 @@ impl<PL, TL> Semantics for UniversalNet<PL, TL> {
                 (None, CapacityPolicy::Reject),
                 |p| (p.kind.capacity, p.kind.capacity_policy),
             );
-            let updated = add_with_policy(next.tokens(arc.place), arc.weight, capacity, policy)?;
+            let current = next.tokens(arc.place);
+            let updated = add_with_policy(current, arc.weight, capacity, policy)?;
+            if policy == CapacityPolicy::Clamp
+                && let Some(cap) = capacity
+                && current.saturating_add(arc.weight) > cap
+            {
+                observer.on_event(crate::analysis::CapacityClampEvent {
+                    place: arc.place,
+                    transition,
+                    pre_tokens: current,
+                    added: arc.weight,
+                    capacity: cap,
+                });
+            }
             next.set(arc.place, updated);
         }
         for (to, count) in moves {
@@ -245,11 +261,52 @@ impl<PL, TL> Semantics for UniversalNet<PL, TL> {
                 (None, CapacityPolicy::Reject),
                 |p| (p.kind.capacity, p.kind.capacity_policy),
             );
-            let updated = add_with_policy(next.tokens(to), count, capacity, policy)?;
+            let current = next.tokens(to);
+            let updated = add_with_policy(current, count, capacity, policy)?;
+            if policy == CapacityPolicy::Clamp
+                && let Some(cap) = capacity
+                && current.saturating_add(count) > cap
+            {
+                observer.on_event(crate::analysis::CapacityClampEvent {
+                    place: to,
+                    transition,
+                    pre_tokens: current,
+                    added: count,
+                    capacity: cap,
+                });
+            }
             next.set(to, updated);
         }
 
         Some(next)
+    }
+}
+
+impl<PL, TL> Semantics for UniversalNet<PL, TL> {
+    type State = Marking;
+
+    fn can_fire(&self, state: &Self::State, transition: TransitionId) -> bool {
+        self.structurally_enabled(state, transition) && self.capacity_allows(state, transition)
+    }
+
+    fn fire_enabled(&self, state: &Self::State, transition: TransitionId) -> Option<Self::State> {
+        self.fire_enabled_observed(state, transition, &mut ())
+    }
+}
+
+impl<PL, TL> crate::analysis::ObservableTransitionSystem for UniversalNet<PL, TL> {
+    type Event = crate::analysis::CapacityClampEvent;
+
+    fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
+        &self,
+        state: &Self::State,
+        action: &Self::Action,
+        observer: &mut O,
+    ) -> Option<Self::State> {
+        if !self.can_fire(state, *action) {
+            return None;
+        }
+        self.fire_enabled_observed(state, *action, observer)
     }
 }
 

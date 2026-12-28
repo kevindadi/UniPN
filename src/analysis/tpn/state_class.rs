@@ -234,6 +234,20 @@ impl<S: AsRef<Marking<T>>, K, T> AsRef<Marking<T>> for TimedStateClass<S, K> {
     }
 }
 
+impl<S: crate::net::CountMarkingView, K> crate::net::CountMarkingView for TimedStateClass<S, K> {
+    fn num_places(&self) -> usize {
+        self.state.num_places()
+    }
+
+    fn tokens_opt(&self, place: crate::net::PlaceId) -> Option<usize> {
+        self.state.tokens_opt(place)
+    }
+
+    fn is_empty_at(&self, place: crate::net::PlaceId) -> bool {
+        self.state.is_empty_at(place)
+    }
+}
+
 /// A dense-time TPN state class `(M, D)`: a discrete [`Marking`] paired with
 /// the canonical firing domain of its enabled [`InstanceKey`]s.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -263,5 +277,19 @@ impl StateClass {
 impl AsRef<Marking> for StateClass {
     fn as_ref(&self) -> &Marking {
         &self.marking
+    }
+}
+
+impl crate::net::CountMarkingView for StateClass {
+    fn num_places(&self) -> usize {
+        self.marking.num_places()
+    }
+
+    fn tokens_opt(&self, place: crate::net::PlaceId) -> Option<usize> {
+        self.marking.tokens_opt(place)
+    }
+
+    fn is_empty_at(&self, place: crate::net::PlaceId) -> bool {
+        self.marking.is_empty_at(place)
     }
 }

@@ -770,6 +770,66 @@ impl<PL, TL> UniversalModel<PL, TL> {
         }
         crate::analysis::invariants::p_invariant_status(&self.net, semiflow, &self.initial)
     }
+
+    /// Select the canonical execution strategy matching this model's active profile flags.
+    pub fn recommended_execution_mode(&self) -> ExecutionMode {
+        let has_ho = self.profiles.has_color_or_data();
+        #[cfg(feature = "timed")]
+        if self.profiles.has_timing() {
+            return if has_ho {
+                ExecutionMode::TimedHigherOrder
+            } else {
+                ExecutionMode::TimedLpn
+            };
+        }
+        if has_ho {
+            ExecutionMode::HigherOrder
+        } else if self.profiles.has_priority() {
+            ExecutionMode::PriorityLpn
+        } else {
+            ExecutionMode::DiscreteLpn
+        }
+    }
+
+    /// Explore this model's discrete LPN transition system with any pluggable
+    /// [`StateExplorer`](crate::analysis::StateExplorer).
+    pub fn explore_lpn_with<E>(&self, explorer: &E) -> Result<E::Graph, E::Error>
+    where
+        E: crate::analysis::StateExplorer<UniversalNet<PL, TL>>,
+    {
+        let initial = self
+            .initial_count_marking()
+            .unwrap_or_else(|| Marking::new(vec![0; self.net.num_places()]));
+        explorer.explore(&self.net, initial)
+    }
+
+    /// Explore this model's higher-order (DPN / CPN) transition system with any
+    /// pluggable [`StateExplorer`](crate::analysis::StateExplorer).
+    pub fn explore_higher_order_with<'a, E>(
+        &'a self,
+        mut ho_cfg: super::exec_hlpn::HigherOrderConfig,
+        explorer: &E,
+    ) -> Result<Result<E::Graph, E::Error>, super::exec_hlpn::HigherOrderError>
+    where
+        E: crate::analysis::StateExplorer<super::exec_hlpn::HigherOrderNetView<'a, PL, TL>>,
+    {
+        ho_cfg.enforce_priority |= self.profiles.has_priority();
+        let view = super::exec_hlpn::HigherOrderNetView::new(self, ho_cfg)?;
+        let initial = super::exec_hlpn::HigherOrderState::from_model(self)?;
+        Ok(explorer.explore(&view, initial))
+    }
+}
+
+/// Recommended execution formalism inferred from a [`UniversalModel`]'s profile flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExecutionMode {
+    DiscreteLpn,
+    PriorityLpn,
+    HigherOrder,
+    #[cfg(feature = "timed")]
+    TimedLpn,
+    #[cfg(feature = "timed")]
+    TimedHigherOrder,
 }
 
 /// Generic builder alias for constructing a [`UniversalModel<PL, TL>`] with

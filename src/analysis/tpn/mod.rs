@@ -36,9 +36,10 @@ pub mod timed_higher_order;
 pub use dbm::{Bound, Dbm, Overflow};
 pub use reachability::{
     DisablingPolicy, FiringPolicy, MultiServerConfig, NewlyEnabled, Servers, StateClassSpace,
-    TpnSemantics, state_class_graph,
+    TpnSemantics, state_class_graph, state_class_graph_with,
 };
 pub use state_class::{InstanceKey, StateClass, TimedStateClass};
 pub use timed_higher_order::{
     HigherOrderStateClass, TimedHigherOrderError, TimedHigherOrderSpace, timed_higher_order_graph,
+    timed_higher_order_graph_with,
 };

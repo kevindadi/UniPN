@@ -14,7 +14,7 @@ use crate::analysis::{AnalysisConfig, find_deadlocks};
 use crate::net::{PlaceId, TransitionId};
 
 use super::codec::IdMap;
-use super::lpn::UniversalModel;
+use super::lpn::{NodeLabel, UniversalModel};
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
 
 /// Verification query submitted to a [`PnBackend`].
@@ -32,6 +32,17 @@ pub enum QuerySpec {
     Ctl { formula: String },
     /// Linear Temporal Logic query text.
     Ltl { formula: String },
+    /// Time-bounded reachability query (for TPN / timed higher-order solvers).
+    BoundedReachability {
+        required_tokens: BTreeMap<PlaceId, usize>,
+        max_time: u64,
+    },
+    /// Steady-state expected token count / probability query (for GTSPN solvers).
+    SteadyState { place: PlaceId },
+    /// Transient probability query over a time horizon (for GTSPN solvers).
+    TransientProb { place: PlaceId, time_horizon: String },
+    /// Parameter synthesis query (for parametric Petri-net solvers).
+    ParamSynthesis { target: String },
     /// Backend-specific raw query payload.
     Raw { language: String, query: String },
 }
@@ -92,6 +103,20 @@ pub trait PnBackend {
 
     /// Verify `query` on `model`.
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult;
+
+    /// Verify `query` on a custom-labeled [`UniversalModel<PL, TL>`]. Defaults
+    /// to projecting labels via [`UniversalModel::erase_labels`]; built-in
+    /// backends override this for zero-copy verification.
+    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult
+    where
+        Self: Sized,
+    {
+        self.verify(&model.erase_labels(), query)
+    }
 }
 
 /// Built-in discrete LPN verification backend backed by UniPN's explorer.
@@ -147,6 +172,14 @@ impl PnBackend for BuiltinLpnBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        self.verify_generic(model, query)
+    }
+
+    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
         self.verify_generic(model, query)
     }
 }
@@ -318,7 +351,13 @@ impl BuiltinLpnBackend {
                     }
                 }
             }
-            QuerySpec::Ctl { .. } | QuerySpec::Ltl { .. } | QuerySpec::Raw { .. } => BackendResult {
+            QuerySpec::Ctl { .. }
+            | QuerySpec::Ltl { .. }
+            | QuerySpec::Raw { .. }
+            | QuerySpec::BoundedReachability { .. }
+            | QuerySpec::SteadyState { .. }
+            | QuerySpec::TransientProb { .. }
+            | QuerySpec::ParamSynthesis { .. } => BackendResult {
                 backend: self.backend_id().to_string(),
                 verdict: BackendVerdict::Unsupported,
                 witness: Vec::new(),
