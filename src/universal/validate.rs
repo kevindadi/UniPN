@@ -164,7 +164,7 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-impl UniversalModel {
+impl<PL, TL> UniversalModel<PL, TL> {
     /// Collect all structural and parameter violations in deterministic order.
     ///
     /// Note that `initial.tokens(p) > capacity` is intentionally allowed because

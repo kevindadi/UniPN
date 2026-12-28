@@ -55,8 +55,9 @@ pub use hlpn::{
 };
 pub use interval::{Interval, IntervalError, ParamInterval, SymEndpoint, UpperBound};
 pub use lpn::{
-    CapacityPolicy, PlaceRoleTag, TransitionRoleFlags, UniversalArc, UniversalBuilder,
-    UniversalModel, UniversalNet, UniversalPlace, UniversalTransition,
+    CapacityPolicy, GenericUniversalBuilder, NodeLabel, PlaceRoleTag, TransitionRoleFlags,
+    UniversalArc, UniversalBuilder, UniversalModel, UniversalNet, UniversalPlace,
+    UniversalTransition,
 };
 pub use param::{InstantiationError, ParamDecl, ParamSpec, TokenInit, value_matches_sort};
 pub use profile::{

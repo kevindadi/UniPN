@@ -19,13 +19,13 @@ use super::lpn::{
     CapacityPolicy, PlaceRoleTag, UniversalModel, UniversalNet, UniversalPlace, UniversalTransition,
 };
 
-impl PlaceCapacity for UniversalPlace {
+impl<PL> PlaceCapacity for UniversalPlace<PL> {
     fn capacity(&self) -> Option<usize> {
         self.capacity
     }
 }
 
-impl PlaceRole for UniversalPlace {
+impl<PL> PlaceRole for UniversalPlace<PL> {
     fn is_resource(&self) -> bool {
         matches!(self.role, PlaceRoleTag::Resource)
     }
@@ -42,7 +42,7 @@ impl PlaceRole for UniversalPlace {
     }
 }
 
-impl TransitionRole for UniversalTransition {
+impl<TL> TransitionRole for UniversalTransition<TL> {
     fn is_acquire(&self) -> bool {
         self.role.acquire
     }
@@ -72,18 +72,18 @@ impl TransitionRole for UniversalTransition {
     }
 }
 
-impl Labeled for UniversalPlace {
-    type Label = String;
+impl<PL> Labeled for UniversalPlace<PL> {
+    type Label = PL;
 
-    fn label(&self) -> &String {
+    fn label(&self) -> &PL {
         &self.label
     }
 }
 
-impl Labeled for UniversalTransition {
-    type Label = String;
+impl<TL> Labeled for UniversalTransition<TL> {
+    type Label = TL;
 
-    fn label(&self) -> &String {
+    fn label(&self) -> &TL {
         &self.label
     }
 }
@@ -113,10 +113,10 @@ fn add_with_policy(
     }
 }
 
-fn slot_value(
+fn slot_value<PL, TL>(
     scratch: &mut Vec<(PlaceId, usize)>,
     marking: &Marking,
-    net: &UniversalNet,
+    net: &UniversalNet<PL, TL>,
     transition: TransitionId,
     place: PlaceId,
 ) -> usize {
@@ -139,7 +139,7 @@ fn set_slot(scratch: &mut [(PlaceId, usize)], marking: &Marking, place: PlaceId,
     }
 }
 
-impl UniversalNet {
+impl<PL, TL> UniversalNet<PL, TL> {
     /// Whether firing `transition` from `marking` satisfies every destination
     /// place's capacity policy and avoids `usize` overflow.
     ///
@@ -207,7 +207,7 @@ impl UniversalNet {
     }
 }
 
-impl Semantics for UniversalNet {
+impl<PL, TL> Semantics for UniversalNet<PL, TL> {
     type State = Marking;
 
     fn can_fire(&self, state: &Self::State, transition: TransitionId) -> bool {
@@ -259,11 +259,11 @@ impl Semantics for UniversalNet {
 /// Only structurally enabled transitions tying for the maximum `priority` in
 /// the current marking are enabled under this view.
 #[derive(Clone, Copy, Debug)]
-pub struct PriorityView<'a>(&'a UniversalNet);
+pub struct PriorityView<'a, PL = String, TL = String>(&'a UniversalNet<PL, TL>);
 
-impl UniversalNet {
+impl<PL, TL> UniversalNet<PL, TL> {
     /// Borrow this net through its static-priority firing view.
-    pub fn with_priority(&self) -> PriorityView<'_> {
+    pub fn with_priority(&self) -> PriorityView<'_, PL, TL> {
         PriorityView(self)
     }
 
@@ -299,7 +299,7 @@ impl UniversalNet {
     }
 }
 
-impl NetLike for PriorityView<'_> {
+impl<PL, TL> NetLike for PriorityView<'_, PL, TL> {
     type State = Marking;
 
     fn num_places(&self) -> usize {
@@ -330,7 +330,7 @@ impl NetLike for PriorityView<'_> {
     }
 }
 
-impl UniversalModel {
+impl<PL, TL> UniversalModel<PL, TL> {
     /// Explore the discrete LPN state space of this model, automatically using
     /// [`PriorityView`] when the active profile includes `Priority`.
     ///

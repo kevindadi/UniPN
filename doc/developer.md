@@ -51,7 +51,10 @@ Always inspect the returned `DegradationReport` before treating a solver answer 
 
 - **Discrete exploration**: `model.explore_lpn(&AnalysisConfig::default())` or `explore(&model.net.with_priority(), model.initial_count_marking().unwrap(), &config)`.
 - **Higher-order execution (DPN & numeric-token CPN)**: `model.explore_higher_order(&AnalysisConfig::default(), HigherOrderConfig::default())` or `BuiltinHigherOrderBackend::default().verify(&model, &query)`.
-- **Action-generic systems**: implement `TransitionSystem` (and `ActionTransition` for transition-linked actions) and call `explore_ts(&sys, initial, &config)`; `check_ctl`, `check_ltl`, `check_net_refinement`, and `unfired_transitions` accept the resulting `ReachabilityGraph<S, A>` directly.
+- **Action-generic systems & custom state graphs**: implement `TransitionSystem` (and `ActionTransition` for transition-linked actions) and call `explore_ts(&sys, initial, &config)` or plug in a custom `StateExplorer` returning any `StateGraph` / `BidirStateGraph` (usable with `find_deadlocks_in`, `unfired_transitions_in`, `unfired_labels_in`, `CtlChecker`, and `LtlChecker`).
+- **Generic domain labels**: implement `NodeLabel` on custom place/transition metadata types, build `UniversalModel<PL, TL>` via `GenericUniversalBuilder<PL, TL>`, run `BuiltinLpnBackend::verify_model` / `BuiltinHigherOrderBackend::verify_model` directly, and call `model.erase_labels()` before invoking string-based `ExternalCodec`s.
+- **Pluggable structural reduction**: implement `NetReducer<PK, TK, AK, T>` (built-in baseline: `IdentityReducer`) and call `model.reduce_with(&reducer, &preserved)`.
+- **Pluggable temporal checking**: implement `AtomEvaluator<A>`, `CtlChecker<G>`, and `LtlChecker<G>` (built-in defaults: `FnAtomEvaluator`, `BuiltinCtlChecker`, `BuiltinLtlChecker`).
 - **Structural invariants**: `analysis::invariants::p_semiflows(&model.net, FarkasLimits::default())` and `p_invariant_status(&model.net, &flow, &model.initial)`.
 - **CTL / fair-LTL**: `check_ctl(&graph, &formula, eval_atom, fmt_atom)` and `check_ltl(&graph, &formula, &fairness, eval_atom, fmt_atom)`.
 - **Stuttering refinement**: `check_stuttering_refinement(...)` or `check_net_refinement(...)`.

@@ -56,7 +56,7 @@ flowchart LR
     DATA --> MODEL
 ```
 
-- **Discrete LPN subset**: `Pt`, `ExtendedArcs`, `Labeled`, `Priority` (`CapacityPolicy::{Reject, Clamp}`, `PriorityView`).
+- **Discrete LPN subset**: `Pt`, `ExtendedArcs`, `Labeled`, `Priority` (`CapacityPolicy::{Reject, Clamp}`, `PriorityView`). `UniversalPlace<PL = String>`, `UniversalTransition<TL = String>`, `UniversalNet<PL, TL>`, and `UniversalModel<PL, TL>` parameterize node labels via [`NodeLabel`] so downstream tools can embed strongly-typed domain metadata directly in the net while erasing to `UniversalModel<String, String>` (`erase_labels()`) for external codecs.
 - **Timed & Stochastic subset (GTSPN)**: `Interval` / `UpperBound`, `ClockPolicy::{EnablingMemory, AgeMemory, Resampling}`, `TimingSpec`, `ArcTiming`, and `Distribution` (every valid distribution induces a canonical `support_enclosure() -> (Interval, ApproximationKind)`).
 - **Color, Data & Parametric subset (CPN / HLPN / Parametric)**: `ColorSort`, `DataVal` (incl. `Unit`), `TokenInit::{Count, Bag, Symbolic}`, `Expr` (incl. `Param`), `BoolExpr`, `VarUpdate`, `InputArcTerm` / `TokenOutputTerm`, `ParamSpec`, `ParamInterval`, `ArcDataSpec`, `TransitionDataSpec`, and `DataStoreSpec`.
 - **Zero split state**: ordinary token counts, typed/numeric token bags, and symbolic initial counts all live inside `UniversalModel::initial: Marking<TokenInit>`.
@@ -79,7 +79,9 @@ External tool interoperability lives behind two traits and versioned envelopes:
 - **Validation & report envelopes**: `UniversalModel::validate()` / `validate_all()` enforce ID alignment, marking length, arc endpoints/weights, timing specs, parametric intervals, color sorts, data domains, and parameter specs. `UnipnReportEnvelope<T>` (`unipn-report/1`) wraps serializable analysis payloads while keeping domain-specific formats (such as SARIF 2.1.0) in downstream callers.
 - **`PnBackend`**: uniform verification contract (`BuiltinLpnBackend` and `BuiltinHigherOrderBackend` included) returning `BackendVerdict`, `BackendTraceStep` witness steps, and `DegradationReport`. Callers resolve witness IDs through `IdMap` back to their own source spans.
 
-### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs` (Net-Agnostic Engines)
+### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs` (Net-Agnostic Engines & Pluggable Traits)
+
+- **Pluggable analysis contracts**: `StateGraph` / `BidirStateGraph` (implemented by `ReachabilityGraph` and downstream CSR graphs), `StateExplorer` (`BuiltinExplorer`), `NetReducer` (`IdentityReducer` + `UniversalModel::reduce_with`), and `AtomEvaluator` / `CtlChecker` / `LtlChecker` (`BuiltinCtlChecker` / `BuiltinLtlChecker`) allow callers to replace exploration, structural reduction, and Fair-CTL / State-Event LTL checking without duplicating UniPN's model layer.
 
 - **`TransitionSystem` / `explore_ts` / `explore` / `por`**: action-generic BFS/DFS reachability (supporting plain `TransitionId` and binding-carrying `FiredMode`) and Ample-set partial-order reduction (`C0`–`C3`).
 - **`HigherOrderNetView` / `BuiltinHigherOrderBackend`**: executes P/T, DPN, and bounded numeric/colored-token CPN models natively with backtracking binding enumeration, `Broadcast` bag transfer, domain overflow policies, and exact `DegradationReport` tracking.

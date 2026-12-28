@@ -53,7 +53,7 @@ impl From<(&Net<(), (), ()>, Marking)> for UniversalModel {
     }
 }
 
-impl UniversalModel {
+impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     /// Strip stochastic firing distributions while keeping timing intervals,
     /// returning the relaxed model and the degradation entries introduced by
     /// this step.
@@ -620,9 +620,9 @@ impl UniversalModel {
     }
 }
 
-fn record_unbounded_and_broadcast_losses(
+fn record_unbounded_and_broadcast_losses<PL, TL>(
     pass: &str,
-    model: &UniversalModel,
+    model: &UniversalModel<PL, TL>,
     report: &mut DegradationReport,
 ) {
     let mut has_reject_cap = false;

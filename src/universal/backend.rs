@@ -105,9 +105,22 @@ impl BuiltinLpnBackend {
     pub fn new(config: AnalysisConfig) -> Self {
         Self { config }
     }
+
+    /// Verify `query` on any custom-labeled [`UniversalModel<PL, TL>`] directly
+    /// without erasing domain label payloads.
+    pub fn verify_model<PL: Clone, TL: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
+        self.verify_generic(model, query)
+    }
 }
 
-fn trace_steps(model: &UniversalModel, trace: Vec<TransitionId>) -> Vec<BackendTraceStep> {
+fn trace_steps<PL, TL>(
+    model: &UniversalModel<PL, TL>,
+    trace: Vec<TransitionId>,
+) -> Vec<BackendTraceStep> {
     trace
         .into_iter()
         .map(|tid| {
@@ -134,6 +147,16 @@ impl PnBackend for BuiltinLpnBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        self.verify_generic(model, query)
+    }
+}
+
+impl BuiltinLpnBackend {
+    fn verify_generic<PL: Clone, TL: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
         let (lpn, step_deg) = model.forget_to_lpn();
         let mut degradations = model.degradations.clone();
         degradations.extend(step_deg);

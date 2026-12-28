@@ -82,7 +82,7 @@ pub struct HigherOrderState {
 
 impl HigherOrderState {
     /// Construct the initial execution state from a concrete [`UniversalModel`].
-    pub fn from_model(model: &UniversalModel) -> Result<Self, HigherOrderError> {
+    pub fn from_model<PL, TL>(model: &UniversalModel<PL, TL>) -> Result<Self, HigherOrderError> {
         let marking = model
             .initial
             .to_token_bag_marking()
@@ -253,18 +253,18 @@ fn enumerate_subbags(
 
 /// Action-generic execution view over [`UniversalModel`] supporting P/T, DPN,
 /// and numeric/colored-token CPN semantics natively.
-pub struct HigherOrderNetView<'a> {
-    model: &'a UniversalModel,
+pub struct HigherOrderNetView<'a, PL = String, TL = String> {
+    model: &'a UniversalModel<PL, TL>,
     config: HigherOrderConfig,
     binding_cap_hit: Cell<bool>,
     unknown_guard_admitted: Cell<bool>,
     domain_widened_to_unknown: Cell<bool>,
 }
 
-impl<'a> HigherOrderNetView<'a> {
+impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
     /// Validate `model` and construct an executable higher-order view.
     pub fn new(
-        model: &'a UniversalModel,
+        model: &'a UniversalModel<PL, TL>,
         config: HigherOrderConfig,
     ) -> Result<Self, HigherOrderError> {
         model.validate().map_err(HigherOrderError::InvalidModel)?;
@@ -876,7 +876,7 @@ impl<'a> HigherOrderNetView<'a> {
     }
 }
 
-impl TransitionSystem for HigherOrderNetView<'_> {
+impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
     type State = HigherOrderState;
     type Action = FiredMode;
 
@@ -1190,7 +1190,7 @@ pub(crate) fn apply_ho_diagnostics(
     }
 }
 
-impl UniversalModel {
+impl<PL, TL> UniversalModel<PL, TL> {
     /// Explore this model directly with P/T, DPN, and numeric-token CPN semantics.
     pub fn explore_higher_order(
         &self,
@@ -1221,9 +1221,19 @@ impl BuiltinHigherOrderBackend {
     pub fn new(analysis: AnalysisConfig, ho: HigherOrderConfig) -> Self {
         Self { analysis, ho }
     }
+
+    /// Verify `query` on any custom-labeled [`UniversalModel<PL, TL>`] directly
+    /// without erasing domain label payloads.
+    pub fn verify_model<PL: Clone, TL: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
+        self.verify_generic(model, query)
+    }
 }
 
-fn format_mode(model: &UniversalModel, mode: &FiredMode) -> BackendTraceStep {
+fn format_mode<PL, TL>(model: &UniversalModel<PL, TL>, mode: &FiredMode) -> BackendTraceStep {
     let base = model
         .net
         .transition(mode.transition)
@@ -1248,9 +1258,9 @@ fn format_mode(model: &UniversalModel, mode: &FiredMode) -> BackendTraceStep {
     }
 }
 
-fn evaluate_higher_order_query<S>(
+fn evaluate_higher_order_query<S, PL, TL>(
     backend_id: &'static str,
-    model: &UniversalModel,
+    model: &UniversalModel<PL, TL>,
     graph: &ReachabilityGraph<S, FiredMode>,
     degradations: DegradationReport,
     query: &QuerySpec,
@@ -1435,6 +1445,16 @@ impl PnBackend for BuiltinHigherOrderBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
+        self.verify_generic(model, query)
+    }
+}
+
+impl BuiltinHigherOrderBackend {
+    fn verify_generic<PL: Clone, TL: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL>,
+        query: &QuerySpec,
+    ) -> BackendResult {
         #[cfg(feature = "timed")]
         {
             let has_time = model.profiles.has_timing()
