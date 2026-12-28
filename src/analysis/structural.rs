@@ -375,6 +375,12 @@ pub trait NetStructuralProver<S: NetSchema> {
 /// Built-in schema-generic [`NetStructuralProver`] deriving mutual-exclusion
 /// and unreachability proofs from Farkas P-semiflows over any [`Net<S>`]
 /// whose place capacities implement [`PlaceCapacity`].
+///
+/// Requires `Update = ()` and `ArcInscription = ()` so token conservation is
+/// fully determined by structural arc weights. For [`UniversalModel`] nets
+/// that may carry colored/dynamic arc terms, use [`PInvariantProver`]; for
+/// custom schemas with extra-state-only updaters, call
+/// [`p_semiflows`] and [`p_invariant_status`] directly.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NetPInvariantProver {
     pub limits: FarkasLimits,
@@ -389,7 +395,7 @@ impl NetPInvariantProver {
 
 impl<S> NetStructuralProver<S> for NetPInvariantProver
 where
-    S: NetSchema,
+    S: NetSchema<Update = (), ArcInscription = ()>,
     S::Capacity: PlaceCapacity,
 {
     fn name(&self) -> &'static str {

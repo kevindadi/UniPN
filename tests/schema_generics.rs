@@ -585,6 +585,20 @@ fn net_structural_prover_and_pinvariant_work_on_custom_schema() {
         prover.prove_net(&net, &init, &StructuralProperty::DeadlockFreedom),
         StructuralVerdict::Inconclusive { .. }
     ));
+
+    // Also verifies support for PriorityTimedSchema (Update = (), ArcInscription = ()).
+    let mut pb: NetBuilder<PriorityTimedSchema> = NetBuilder::new();
+    let pp0 = pb.add_place_with("p0", (), BoundedCapacity::unbounded(), (), 1);
+    let pp1 = pb.add_place_with("p1", (), BoundedCapacity::unbounded(), (), 0);
+    let p_dead = pb.add_place_with("dead", (), BoundedCapacity::unbounded(), (), 0);
+    let pt = pb.add_transition_with("pt", (), 5, Interval::closed(0, 1), (), (), ());
+    pb.add_input(pp0, pt, 1);
+    pb.add_output(pt, pp1, 1);
+    let (pnet, pinit, ()) = pb.into_parts();
+    assert!(matches!(
+        prover.prove_net(&pnet, &pinit, &StructuralProperty::PlaceUnreachable { place: p_dead }),
+        StructuralVerdict::Proven { .. }
+    ));
 }
 
 #[test]
@@ -818,6 +832,34 @@ fn query_spec_deadlock_freedom_outside_works_across_dyn_backends() {
         let res = backend.verify(&stuck_model, &stuck_q);
         assert_eq!(res.verdict, BackendVerdict::Violated);
         assert_eq!(res.witness.len(), 1);
+        let empty_q = QuerySpec::DeadlockFreedomOutside {
+            allowed_places: BTreeSet::new(),
+        };
+        assert_eq!(
+            backend.verify(&stuck_model, &empty_q).verdict,
+            BackendVerdict::Violated
+        );
+    }
+
+    // Draining net: blocked empty marking has no tokens outside allowed_places,
+    // so DeadlockFreedomOutside({}) returns Satisfied while DeadlockFreedom returns Violated.
+    let mut eb = UniversalBuilder::new();
+    let ep0 = eb.add_labeled_place("p0", "p0", 1);
+    let et0 = eb.add_labeled_transition("drain", "drain");
+    eb.add_input(ep0, et0, 1);
+    let draining_model = eb.build_model();
+    let empty_q = QuerySpec::DeadlockFreedomOutside {
+        allowed_places: BTreeSet::new(),
+    };
+    for backend in backends {
+        assert_eq!(
+            backend.verify(&draining_model, &QuerySpec::DeadlockFreedom).verdict,
+            BackendVerdict::Violated
+        );
+        assert_eq!(
+            backend.verify(&draining_model, &empty_q).verdict,
+            BackendVerdict::Satisfied
+        );
     }
 
     #[cfg(feature = "json")]
@@ -944,4 +986,15 @@ fn lift_to_universal_preserves_guards_updates_metadata_and_data_store() {
     assert_eq!(model.net.transitions[0].update, Some(update));
     assert_eq!(model.net.transitions[0].ext.metadata.get("kind").map(String::as_str), Some("fire"));
     assert_eq!(model.data_store.init_vars.get("flag"), Some(&DataVal::int(0)));
+
+    // Mismatched initial marking length is preserved so validate() reports MarkingLengthMismatch.
+    let short_init = Marking::new(vec![1usize]);
+    let mismatched = UniversalModel::lift_with(&net, &short_init, &CustomLifter);
+    assert_eq!(
+        mismatched.validate(),
+        Err(unipn::ValidationError::MarkingLengthMismatch {
+            expected: 2,
+            actual: 1,
+        })
+    );
 }

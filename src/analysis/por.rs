@@ -340,6 +340,10 @@ impl<S, A: ActionTransition> IndependenceRelation<S, A> for StructuralArcIndepen
 /// Works directly over any [`Net<S>`] whose guard, update, transition extension,
 /// and arc inscription implement [`VariableAccess<V>`], as well as over any
 /// [`UniversalModel`] via [`DataVarIndependence::from_model`].
+///
+/// Structured AST fields (`BoolExpr`, `VarUpdate`, `InputArcTerm`,
+/// `TokenOutputTerm`) are analyzed automatically; opaque text fields
+/// (`guard_expr`, `arc_expr`) must still be declared via `reads_vars`/`writes_vars`.
 #[derive(Clone, Debug)]
 pub struct DataVarIndependence<V = String> {
     reads: Vec<BTreeSet<V>>,
@@ -362,6 +366,9 @@ impl<V: Clone + Ord> DataVarIndependence<V> {
         let mut writes = vec![BTreeSet::new(); n];
         for t in &net.transitions {
             let ti = t.id.index();
+            if ti >= n {
+                continue;
+            }
             reads[ti].extend(t.guard.read_vars());
             writes[ti].extend(t.guard.write_vars());
             reads[ti].extend(t.update.read_vars());

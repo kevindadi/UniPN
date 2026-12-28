@@ -160,6 +160,10 @@ pub struct ArcDataSpec {
     pub output_terms: Vec<TokenOutputTerm>,
 }
 
+// Extracts variables from structured AST fields (`guard`, `update`,
+// `input_patterns`, `output_terms`, `drop_vars`, `havoc_vars`). Opaque text in
+// `arc_expr` is not parsed and must be declared via transition
+// `reads_vars`/`writes_vars`.
 impl crate::net::VariableAccess<String> for ArcDataSpec {
     fn read_vars(&self) -> Vec<String> {
         let mut vars = std::collections::BTreeSet::new();

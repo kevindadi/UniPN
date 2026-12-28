@@ -26,7 +26,10 @@ pub enum QuerySpec {
     /// `allowed_places` (generalizes workflow-net proper termination, halting
     /// states, and idle resource pools without embedding domain roles in the net).
     ///
-    /// Equivalent to [`QuerySpec::DeadlockFreedom`] when `allowed_places` is empty.
+    /// A blocked empty marking (zero tokens in every place) has no tokens
+    /// outside `allowed_places` and satisfies this query; use
+    /// [`QuerySpec::DeadlockFreedom`] to treat every blocked state (including
+    /// empty markings) as a deadlock.
     DeadlockFreedomOutside { allowed_places: BTreeSet<PlaceId> },
     /// Compute or verify a token bound for `place`.
     PlaceBound { place: PlaceId },

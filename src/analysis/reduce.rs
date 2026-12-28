@@ -664,6 +664,15 @@ where
 ///
 /// Only touches transitions whose priority, timing, guard, update, extension,
 /// and incident arc annotations equal their respective `Default` values.
+///
+/// # Soundness Contract
+///
+/// Callers must ensure that `Default` values of non-`()` schema fields
+/// represent absent/no-op semantics (no active guards or updates, no stochastic
+/// rate competition, and no non-trivial timing or multi-server constraints).
+/// This rule preserves discrete reachability, not stochastic firing rates. For
+/// profile-gated [`UniversalModel`] reduction, prefer
+/// [`DuplicateSilentTransitionRule`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DuplicateSilentNetTransitionRule;
 

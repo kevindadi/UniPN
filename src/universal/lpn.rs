@@ -124,6 +124,9 @@ impl<TE> UniversalTransitionExt<TE> {
     }
 }
 
+// `VariableAccess<String>` reads `reads_vars`/`writes_vars` verbatim; opaque
+// text in `guard_expr` is not parsed, so callers must declare variables
+// referenced only inside `guard_expr` in `reads_vars`/`writes_vars`.
 impl<TE> crate::net::VariableAccess<String> for UniversalTransitionExt<TE> {
     fn read_vars(&self) -> Vec<String> {
         self.reads_vars.clone()
@@ -765,13 +768,13 @@ impl<PL: NodeLabel, TL: NodeLabel, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE
                 )
             })
             .collect();
-        let init_slots = net
-            .places
+        let init_slots = initial
+            .0
             .iter()
-            .map(|p| {
-                initial
-                    .get(p.id)
-                    .map_or(TokenInit::Count(0), |slot| lifter.initial_token(p, slot))
+            .enumerate()
+            .map(|(idx, slot)| match net.places.get(idx) {
+                Some(p) => lifter.initial_token(p, slot),
+                None => TokenInit::Count(slot.token_count().unwrap_or(0)),
             })
             .collect();
         let mut model = Self::new(
