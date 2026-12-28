@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{ArcDir, Marking, Net, NetSchema, NodeLabel, PlaceId, TransitionId};
+use crate::net::{
+    Arc, ArcDir, Marking, Net, NetSchema, NodeLabel, Place, PlaceId, Transition, TransitionId,
+};
 use crate::universal::{ProfileFlag, UnipnProfile, UniversalModel, UniversalSchema};
 
 /// Places and transitions that a [`NetReducer`] must preserve verbatim because
@@ -503,6 +505,285 @@ where
         };
         Some(ModelReduction {
             model: new_model,
+            place_map,
+            transition_map,
+            removed_places: 0,
+            removed_transitions,
+        })
+    }
+}
+
+impl<S: NetSchema> Net<S> {
+    /// Apply any [`NetReducer<S>`] directly to this net and its initial marking.
+    pub fn reduce_with<R: NetReducer<S>>(
+        &self,
+        initial: &Marking<S::Token>,
+        reducer: &R,
+        preserved: &PreservedSet,
+    ) -> ReductionOutput<S> {
+        reducer.reduce(self, initial, preserved)
+    }
+}
+
+/// One composable schema-generic structural reduction rule over [`Net<S>`].
+pub trait NetReductionRule<S: NetSchema> {
+    /// Human-readable rule identifier.
+    fn name(&self) -> &'static str;
+
+    /// Apply one reduction step, returning `None` if no rewrite applies.
+    fn apply_net(
+        &self,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
+        preserved: &PreservedSet,
+    ) -> Option<ReductionOutput<S>>;
+}
+
+fn identity_net_reduction<S: NetSchema>(
+    net: &Net<S>,
+    initial: &Marking<S::Token>,
+) -> ReductionOutput<S>
+where
+    Net<S>: Clone,
+    S::Token: Clone,
+{
+    let place_map = (0..net.num_places()).map(|i| Some(PlaceId(i))).collect();
+    let transition_map = (0..net.num_transitions())
+        .map(|i| Some(TransitionId(i)))
+        .collect();
+    ReductionOutput {
+        net: net.clone(),
+        initial: initial.clone(),
+        place_map,
+        transition_map,
+        removed_places: 0,
+        removed_transitions: 0,
+    }
+}
+
+/// Composable fixed-point pipeline executing [`NetReductionRule<S>`] rules
+/// directly over any [`Net<S>`].
+pub struct NetReductionPipeline<S: NetSchema> {
+    rules: Vec<Box<dyn NetReductionRule<S>>>,
+    max_rounds: usize,
+}
+
+impl<S: NetSchema> Default for NetReductionPipeline<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: NetSchema> NetReductionPipeline<S> {
+    /// Create an empty pipeline with a default cap of 8 fixed-point rounds.
+    pub fn new() -> Self {
+        Self {
+            rules: Vec::new(),
+            max_rounds: 8,
+        }
+    }
+
+    /// Override the maximum number of fixed-point rounds.
+    pub fn with_max_rounds(mut self, max_rounds: usize) -> Self {
+        self.max_rounds = max_rounds;
+        self
+    }
+
+    /// Register a [`NetReductionRule`] in execution order.
+    pub fn add_rule(&mut self, rule: Box<dyn NetReductionRule<S>>) {
+        self.rules.push(rule);
+    }
+}
+
+impl<S: NetSchema> NetReducer<S> for NetReductionPipeline<S>
+where
+    Net<S>: Clone,
+    S::Token: Clone,
+{
+    fn reduce(
+        &self,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
+        preserved: &PreservedSet,
+    ) -> ReductionOutput<S> {
+        let orig_p = net.num_places();
+        let orig_t = net.num_transitions();
+        let mut cur_net = net.clone();
+        let mut cur_init = initial.clone();
+        let mut cur_preserved = preserved.clone();
+        let mut acc_pmap: Vec<Option<PlaceId>> = (0..orig_p).map(|i| Some(PlaceId(i))).collect();
+        let mut acc_tmap: Vec<Option<TransitionId>> =
+            (0..orig_t).map(|i| Some(TransitionId(i))).collect();
+
+        for _ in 0..self.max_rounds {
+            let mut changed = false;
+            for rule in &self.rules {
+                if let Some(step) = rule.apply_net(&cur_net, &cur_init, &cur_preserved) {
+                    let mut next_preserved = PreservedSet::new();
+                    for &p in &cur_preserved.places {
+                        if let Some(Some(np)) = step.place_map.get(p.index()) {
+                            next_preserved.preserve_place(*np);
+                        }
+                    }
+                    for &t in &cur_preserved.transitions {
+                        if let Some(Some(nt)) = step.transition_map.get(t.index()) {
+                            next_preserved.preserve_transition(*nt);
+                        }
+                    }
+                    acc_pmap = compose_opt_place_map(&acc_pmap, &step.place_map);
+                    acc_tmap = compose_opt_trans_map(&acc_tmap, &step.transition_map);
+                    cur_net = step.net;
+                    cur_init = step.initial;
+                    cur_preserved = next_preserved;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let removed_places = orig_p.saturating_sub(cur_net.num_places());
+        let removed_transitions = orig_t.saturating_sub(cur_net.num_transitions());
+        if removed_places == 0 && removed_transitions == 0 {
+            return identity_net_reduction(net, initial);
+        }
+        ReductionOutput {
+            net: cur_net,
+            initial: cur_init,
+            place_map: acc_pmap,
+            transition_map: acc_tmap,
+            removed_places,
+            removed_transitions,
+        }
+    }
+}
+
+/// Sound schema-generic rule eliminating duplicate unprotected silent transitions
+/// sharing the exact same `(Input, Output, Read, Inhibitor)` arc multiset.
+///
+/// Only touches transitions whose priority, timing, guard, update, extension,
+/// and incident arc annotations equal their respective `Default` values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DuplicateSilentNetTransitionRule;
+
+impl<S: NetSchema> NetReductionRule<S> for DuplicateSilentNetTransitionRule
+where
+    Place<S>: Clone,
+    Transition<S>: Clone,
+    Arc<S>: Clone,
+    S::Token: Clone,
+    S::TransitionLabel: NodeLabel,
+    S::Priority: Default + PartialEq,
+    S::Timing: Default + PartialEq,
+    S::Guard: Default + PartialEq,
+    S::Update: Default + PartialEq,
+    S::TransitionExt: Default + PartialEq,
+    S::ArcTiming: Default + PartialEq,
+    S::ArcInscription: Default + PartialEq,
+    S::ArcExt: Default + PartialEq,
+{
+    fn name(&self) -> &'static str {
+        "duplicate_silent_net_transition"
+    }
+
+    fn apply_net(
+        &self,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
+        preserved: &PreservedSet,
+    ) -> Option<ReductionOutput<S>> {
+        let def_prio = S::Priority::default();
+        let def_timing = S::Timing::default();
+        let def_guard = S::Guard::default();
+        let def_update = S::Update::default();
+        let def_text = S::TransitionExt::default();
+        let def_atiming = S::ArcTiming::default();
+        let def_ainscr = S::ArcInscription::default();
+        let def_aext = S::ArcExt::default();
+
+        let mut seen: std::collections::BTreeSet<Vec<(usize, u8, usize)>> =
+            std::collections::BTreeSet::new();
+        let mut drop_trans = vec![false; net.num_transitions()];
+        let mut dropped_any = false;
+
+        for t in &net.transitions {
+            if preserved.is_transition_preserved(t.id)
+                || !t.label.is_silent()
+                || t.priority != def_prio
+                || t.timing != def_timing
+                || t.guard != def_guard
+                || t.update != def_update
+                || t.ext != def_text
+            {
+                continue;
+            }
+            let mut sig = Vec::new();
+            let mut linear_ok = true;
+            for arc in net.arcs_for(t.id) {
+                if arc.timing != def_atiming
+                    || arc.inscription != def_ainscr
+                    || arc.ext != def_aext
+                {
+                    linear_ok = false;
+                    break;
+                }
+                let dir_tag = match arc.direction {
+                    ArcDir::Input => 0u8,
+                    ArcDir::Output => 1u8,
+                    ArcDir::Read => 2u8,
+                    ArcDir::Inhibitor => 3u8,
+                    ArcDir::Reset | ArcDir::Broadcast { .. } => {
+                        linear_ok = false;
+                        break;
+                    }
+                };
+                sig.push((arc.place.index(), dir_tag, arc.weight));
+            }
+            if !linear_ok {
+                continue;
+            }
+            sig.sort_unstable();
+            if !seen.insert(sig) {
+                drop_trans[t.id.index()] = true;
+                dropped_any = true;
+            }
+        }
+
+        if !dropped_any {
+            return None;
+        }
+
+        let place_map: Vec<Option<PlaceId>> = (0..net.num_places())
+            .map(|i| Some(PlaceId(i)))
+            .collect();
+        let mut transition_map = vec![None; net.num_transitions()];
+        let mut new_transitions = Vec::new();
+        for t in &net.transitions {
+            if drop_trans[t.id.index()] {
+                continue;
+            }
+            let new_id = TransitionId(new_transitions.len());
+            transition_map[t.id.index()] = Some(new_id);
+            let mut nt = t.clone();
+            nt.id = new_id;
+            new_transitions.push(nt);
+        }
+        let new_arcs: Vec<_> = net
+            .arcs()
+            .iter()
+            .filter_map(|arc| {
+                let new_t = transition_map[arc.transition.index()]?;
+                let mut na = arc.clone();
+                na.transition = new_t;
+                Some(na)
+            })
+            .collect();
+        let removed_transitions = net.num_transitions() - new_transitions.len();
+        let new_net = Net::from_parts(net.places.clone(), new_transitions, new_arcs);
+        Some(ReductionOutput {
+            net: new_net,
+            initial: initial.clone(),
             place_map,
             transition_map,
             removed_places: 0,

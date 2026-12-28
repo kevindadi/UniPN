@@ -43,9 +43,9 @@ pub use hlpn::{
 };
 pub use interval::{Interval, IntervalError, ParamInterval, SymEndpoint, UpperBound};
 pub use lpn::{
-    ExecutionMode, GenericUniversalBuilder, UniversalArc, UniversalArcExt, UniversalBuilder,
-    UniversalModel, UniversalNet, UniversalPlace, UniversalPlaceExt, UniversalSchema,
-    UniversalTransition, UniversalTransitionExt,
+    ExecutionMode, GenericUniversalBuilder, LiftToUniversal, UniversalArc, UniversalArcExt,
+    UniversalBuilder, UniversalModel, UniversalNet, UniversalPlace, UniversalPlaceExt,
+    UniversalSchema, UniversalTransition, UniversalTransitionExt,
 };
 pub use param::{InstantiationError, ParamDecl, ParamSpec, TokenInit, value_matches_sort};
 pub use profile::{

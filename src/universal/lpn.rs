@@ -124,6 +124,16 @@ impl<TE> UniversalTransitionExt<TE> {
     }
 }
 
+impl<TE> crate::net::VariableAccess<String> for UniversalTransitionExt<TE> {
+    fn read_vars(&self) -> Vec<String> {
+        self.reads_vars.clone()
+    }
+
+    fn write_vars(&self) -> Vec<String> {
+        self.writes_vars.clone()
+    }
+}
+
 /// Arc extension payload carried by [`UniversalSchema`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UniversalArcExt<AE = ()> {
@@ -610,6 +620,173 @@ impl UniversalModel<String, String> {
             UniversalNet::from_parts(places, transitions, arcs),
             Marking::new(init_slots),
         )
+    }
+}
+
+/// Extensible schema-lifting trait converting any custom [`Net<S>`] and its
+/// initial marking into a [`UniversalModel`] while preserving guards, updates,
+/// arc inscriptions, node extensions, data stores, and parameters.
+pub trait LiftToUniversal<S: NetSchema> {
+    type PlaceLabel: NodeLabel;
+    type TransitionLabel: NodeLabel;
+    type PlaceExt: Default;
+    type TransitionExt: Default;
+    type ArcExt: Default;
+
+    /// Map a place's domain label.
+    fn place_label(&self, place: &Place<S>) -> Self::PlaceLabel;
+
+    /// Map a transition's domain label.
+    fn transition_label(&self, transition: &Transition<S>) -> Self::TransitionLabel;
+
+    /// Map a place's capacity bound and overflow policy.
+    fn place_capacity(&self, _place: &Place<S>) -> BoundedCapacity {
+        BoundedCapacity::unbounded()
+    }
+
+    /// Map a place's extension metadata (color sort, key-value metadata, custom payload).
+    fn place_ext(&self, _place: &Place<S>) -> UniversalPlaceExt<Self::PlaceExt> {
+        UniversalPlaceExt::default()
+    }
+
+    /// Map a place's initial token slot into [`TokenInit`].
+    fn initial_token(&self, _place: &Place<S>, slot: &S::Token) -> TokenInit {
+        TokenInit::Count(slot.token_count().unwrap_or(0))
+    }
+
+    /// Map a transition's static preemption priority.
+    fn transition_priority(&self, _transition: &Transition<S>) -> i32 {
+        0
+    }
+
+    /// Map a transition's timing/stochastic specification.
+    fn transition_timing(&self, _transition: &Transition<S>) -> Option<TimingSpec> {
+        None
+    }
+
+    /// Map a transition's guard predicate.
+    fn transition_guard(&self, _transition: &Transition<S>) -> Option<BoolExpr> {
+        None
+    }
+
+    /// Map a transition's variable update map.
+    fn transition_update(&self, _transition: &Transition<S>) -> Option<VarUpdate> {
+        None
+    }
+
+    /// Map a transition's extension metadata (guard text, read/write sets, custom payload).
+    fn transition_ext(&self, _transition: &Transition<S>) -> UniversalTransitionExt<Self::TransitionExt> {
+        UniversalTransitionExt::default()
+    }
+
+    /// Map an arc's timing specification.
+    fn arc_timing(&self, _arc: &Arc<S>) -> Option<ArcTiming> {
+        None
+    }
+
+    /// Map an arc's color/data inscription.
+    fn arc_inscription(&self, _arc: &Arc<S>) -> Option<ArcDataSpec> {
+        None
+    }
+
+    /// Map an arc's extension metadata.
+    fn arc_ext(&self, _arc: &Arc<S>) -> UniversalArcExt<Self::ArcExt> {
+        UniversalArcExt::default()
+    }
+
+    /// Provide an initial [`DataStoreSpec`] for the lifted model.
+    fn data_store(&self) -> DataStoreSpec {
+        DataStoreSpec::default()
+    }
+
+    /// Provide a [`ParamSpec`] for the lifted model.
+    fn param_spec(&self) -> ParamSpec {
+        ParamSpec::default()
+    }
+}
+
+impl<PL: NodeLabel, TL: NodeLabel, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE> {
+    /// Losslessly lift any custom [`Net<S>`] into a [`UniversalModel`] using a
+    /// caller-supplied [`LiftToUniversal`] adapter, automatically inferring all
+    /// active [`UnipnProfile`] flags.
+    pub fn lift_with<S, L>(net: &Net<S>, initial: &Marking<S::Token>, lifter: &L) -> Self
+    where
+        S: NetSchema,
+        L: LiftToUniversal<
+                S,
+                PlaceLabel = PL,
+                TransitionLabel = TL,
+                PlaceExt = PE,
+                TransitionExt = TE,
+                ArcExt = AE,
+            >,
+    {
+        let places = net
+            .places
+            .iter()
+            .map(|p| {
+                Place::from_parts(
+                    p.id,
+                    p.name.clone(),
+                    lifter.place_label(p),
+                    lifter.place_capacity(p),
+                    lifter.place_ext(p),
+                )
+            })
+            .collect();
+        let transitions = net
+            .transitions
+            .iter()
+            .map(|t| {
+                Transition::from_parts(
+                    t.id,
+                    t.name.clone(),
+                    lifter.transition_label(t),
+                    lifter.transition_priority(t),
+                    lifter.transition_timing(t),
+                    lifter.transition_guard(t),
+                    lifter.transition_update(t),
+                    lifter.transition_ext(t),
+                )
+            })
+            .collect();
+        let arcs = net
+            .arcs()
+            .iter()
+            .map(|a| {
+                Arc::from_parts(
+                    a.place,
+                    a.transition,
+                    a.direction,
+                    a.weight,
+                    lifter.arc_timing(a),
+                    lifter.arc_inscription(a),
+                    lifter.arc_ext(a),
+                )
+            })
+            .collect();
+        let init_slots = net
+            .places
+            .iter()
+            .map(|p| {
+                initial
+                    .get(p.id)
+                    .map_or(TokenInit::Count(0), |slot| lifter.initial_token(p, slot))
+            })
+            .collect();
+        let mut model = Self::new(
+            UniversalNet::from_parts(places, transitions, arcs),
+            Marking::new(init_slots),
+        );
+        let store = lifter.data_store();
+        if !store.is_empty() {
+            model = model.with_data_store(store);
+        }
+        let params = lifter.param_spec();
+        if !params.is_empty() {
+            model = model.with_param_spec(params);
+        }
+        model
     }
 }
 

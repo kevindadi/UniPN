@@ -225,7 +225,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::convert::Infallible;
 
-use crate::net::{ArcDir, Net, NetSchema, PlaceId, TransitionId, TransitionPriority};
+use crate::net::{
+    ArcDir, Net, NetSchema, PlaceId, TransitionId, TransitionPriority, VariableAccess,
+};
 use crate::universal::UniversalModel;
 
 use super::{
@@ -332,38 +334,43 @@ impl<S, A: ActionTransition> IndependenceRelation<S, A> for StructuralArcIndepen
     }
 }
 
-/// Data-variable read/write dependency relation derived from a [`UniversalModel`].
+/// Variable read/write dependency relation parameterized by variable identifier
+/// type `V` (defaults to `String`).
+///
+/// Works directly over any [`Net<S>`] whose guard, update, transition extension,
+/// and arc inscription implement [`VariableAccess<V>`], as well as over any
+/// [`UniversalModel`] via [`DataVarIndependence::from_model`].
 #[derive(Clone, Debug)]
-pub struct DataVarIndependence {
-    reads: Vec<BTreeSet<String>>,
-    writes: Vec<BTreeSet<String>>,
+pub struct DataVarIndependence<V = String> {
+    reads: Vec<BTreeSet<V>>,
+    writes: Vec<BTreeSet<V>>,
     visible: HashSet<TransitionId>,
 }
 
-impl DataVarIndependence {
-    /// Build a conservative data-variable independence table from `model`.
-    pub fn from_model<PL, TL, PE, TE, AE>(
-        model: &UniversalModel<PL, TL, PE, TE, AE>,
-        visible: HashSet<TransitionId>,
-    ) -> Self {
-        let n = model.net.num_transitions();
+impl<V: Clone + Ord> DataVarIndependence<V> {
+    /// Build a conservative variable read/write independence table from any
+    /// [`Net<S>`] whose variable-bearing components implement [`VariableAccess<V>`].
+    pub fn from_net<S: NetSchema>(net: &Net<S>, visible: HashSet<TransitionId>) -> Self
+    where
+        S::Guard: VariableAccess<V>,
+        S::Update: VariableAccess<V>,
+        S::TransitionExt: VariableAccess<V>,
+        S::ArcInscription: VariableAccess<V>,
+    {
+        let n = net.num_transitions();
         let mut reads = vec![BTreeSet::new(); n];
         let mut writes = vec![BTreeSet::new(); n];
-        for t in &model.net.transitions {
+        for t in &net.transitions {
             let ti = t.id.index();
-            reads[ti].extend(t.ext.reads_vars.iter().cloned());
-            writes[ti].extend(t.ext.writes_vars.iter().cloned());
-            if let Some(upd) = &t.update {
-                writes[ti].extend(upd.keys().cloned());
-            }
-            for arc in model.net.arcs_for(t.id) {
-                if let Some(data) = &arc.inscription {
-                    writes[ti].extend(data.drop_vars.iter().cloned());
-                    writes[ti].extend(data.havoc_vars.iter().cloned());
-                    if let Some(upd) = &data.update {
-                        writes[ti].extend(upd.keys().cloned());
-                    }
-                }
+            reads[ti].extend(t.guard.read_vars());
+            writes[ti].extend(t.guard.write_vars());
+            reads[ti].extend(t.update.read_vars());
+            writes[ti].extend(t.update.write_vars());
+            reads[ti].extend(t.ext.read_vars());
+            writes[ti].extend(t.ext.write_vars());
+            for arc in net.arcs_for(t.id) {
+                reads[ti].extend(arc.inscription.read_vars());
+                writes[ti].extend(arc.inscription.write_vars());
             }
         }
         Self {
@@ -374,7 +381,17 @@ impl DataVarIndependence {
     }
 }
 
-impl<S, A: ActionTransition> IndependenceRelation<S, A> for DataVarIndependence {
+impl DataVarIndependence<String> {
+    /// Build a conservative data-variable independence table from `model`.
+    pub fn from_model<PL, TL, PE, TE, AE>(
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+        visible: HashSet<TransitionId>,
+    ) -> Self {
+        Self::from_net(&model.net, visible)
+    }
+}
+
+impl<V: Ord, S, A: ActionTransition> IndependenceRelation<S, A> for DataVarIndependence<V> {
     fn are_dependent(&self, _state: &S, a1: &A, a2: &A) -> bool {
         let t1 = a1.transition_id().index();
         let t2 = a2.transition_id().index();

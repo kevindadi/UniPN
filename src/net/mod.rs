@@ -35,7 +35,7 @@ use arc_index::ArcIndex;
 pub use builder::NetBuilder;
 pub use capabilities::{
     BoundedCapacity, CapacityPolicy, FnGuard, FnUpdater, GuardPredicate, GuardVerdict,
-    PlaceCapacity, StateUpdater, TransitionPriority, TransitionTiming,
+    PlaceCapacity, StateUpdater, TransitionPriority, TransitionTiming, VariableAccess,
 };
 pub use firing::{PriorityView, StatefulNet};
 pub use ids::{PlaceId, TransitionId};
@@ -1047,6 +1047,21 @@ pub trait CountMarkingView {
             .map(PlaceId)
             .filter(|&p| !self.is_empty_at(p))
             .collect()
+    }
+
+    /// All populated place IDs not contained in `allowed`.
+    fn populated_places_outside(&self, allowed: &std::collections::BTreeSet<PlaceId>) -> Vec<PlaceId> {
+        self.populated_places()
+            .into_iter()
+            .filter(|p| !allowed.contains(p))
+            .collect()
+    }
+
+    /// Whether any place outside `allowed` currently holds tokens.
+    fn has_tokens_outside(&self, allowed: &std::collections::BTreeSet<PlaceId>) -> bool {
+        (0..self.num_places())
+            .map(PlaceId)
+            .any(|p| !allowed.contains(&p) && !self.is_empty_at(p))
     }
 }
 

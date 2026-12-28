@@ -539,3 +539,409 @@ fn lift_from_custom_schema_exports_via_pnml_and_romeo() {
             .any(|e| e.detail.contains("rejecting place capacities"))
     );
 }
+
+#[test]
+fn net_structural_prover_and_pinvariant_work_on_custom_schema() {
+    use unipn::{NetPInvariantProver, NetStructuralProver, StructuralProperty, StructuralVerdict};
+
+    let mut b: NetBuilder<LabeledSchema<(), ()>> = NetBuilder::new();
+    let res = b.add_place_with("res", (), (), (), 1);
+    let a0 = b.add_place_with("a0", (), (), (), 1);
+    let a1 = b.add_place_with("a1", (), (), (), 0);
+    let b0 = b.add_place_with("b0", (), (), (), 1);
+    let b1 = b.add_place_with("b1", (), (), (), 0);
+    let dead_p = b.add_place_with("dead", (), (), (), 0);
+
+    let ta = b.add_transition("ta");
+    b.add_input(a0, ta, 1);
+    b.add_input(res, ta, 1);
+    b.add_output(ta, a1, 1);
+    let ra = b.add_transition("ra");
+    b.add_input(a1, ra, 1);
+    b.add_output(ra, a0, 1);
+    b.add_output(ra, res, 1);
+
+    let tb = b.add_transition("tb");
+    b.add_input(b0, tb, 1);
+    b.add_input(res, tb, 1);
+    b.add_output(tb, b1, 1);
+    let rb = b.add_transition("rb");
+    b.add_input(b1, rb, 1);
+    b.add_output(rb, b0, 1);
+    b.add_output(rb, res, 1);
+
+    let (net, init, ()) = b.into_parts();
+    let prover = NetPInvariantProver::default();
+
+    assert!(matches!(
+        prover.prove_net(&net, &init, &StructuralProperty::MutualExclusion { p1: a1, p2: b1 }),
+        StructuralVerdict::Proven { .. }
+    ));
+    assert!(matches!(
+        prover.prove_net(&net, &init, &StructuralProperty::PlaceUnreachable { place: dead_p }),
+        StructuralVerdict::Proven { .. }
+    ));
+    assert!(matches!(
+        prover.prove_net(&net, &init, &StructuralProperty::DeadlockFreedom),
+        StructuralVerdict::Inconclusive { .. }
+    ));
+}
+
+#[test]
+fn net_reduction_pipeline_and_duplicate_silent_rule_work_on_custom_schema() {
+    use unipn::{DuplicateSilentNetTransitionRule, NetReductionPipeline, PreservedSet};
+
+    // 1. Deduplicates identical silent transitions while honoring PreservedSet.
+    let mut b: NetBuilder<LabeledSchema<&str, &str>> = NetBuilder::new();
+    let p0 = b.add_place_with("p0", "in", (), (), 1);
+    let p1 = b.add_place_with("p1", "out", (), (), 0);
+    let t0 = b.add_transition_with("t0", "", (), (), (), (), ());
+    let t1 = b.add_transition_with("t1", "", (), (), (), (), ());
+    let t_obs = b.add_transition_with("t_obs", "visible", (), (), (), (), ());
+    for t in [t0, t1, t_obs] {
+        b.add_input(p0, t, 1);
+        b.add_output(t, p1, 1);
+    }
+    let (net, init, ()) = b.into_parts();
+
+    let mut pipe = NetReductionPipeline::new();
+    pipe.add_rule(Box::new(DuplicateSilentNetTransitionRule));
+
+    let red = net.reduce_with(&init, &pipe, &PreservedSet::new());
+    assert_eq!(red.removed_transitions, 1);
+    assert_eq!(red.net.num_transitions(), 2);
+
+    let mut kept = PreservedSet::new();
+    kept.preserve_transition(t0);
+    kept.preserve_transition(t1);
+    let red_kept = net.reduce_with(&init, &pipe, &kept);
+    assert_eq!(red_kept.removed_transitions, 0);
+
+    // 2. Leaves transitions with non-default priority untouched.
+    type OptTimedPrioSchema = PriorityTimedSchema<Option<Interval<u64>>, i32, BoundedCapacity>;
+    let mut pb: NetBuilder<OptTimedPrioSchema> = NetBuilder::new();
+    let pp0 = pb.add_place_with("p0", (), BoundedCapacity::unbounded(), (), 1);
+    let pp1 = pb.add_place_with("p1", (), BoundedCapacity::unbounded(), (), 0);
+    let pt0 = pb.add_transition_with("pt0", (), 0, None, (), (), ());
+    let pt1 = pb.add_transition_with("pt1", (), 5, None, (), (), ());
+    for t in [pt0, pt1] {
+        pb.add_input(pp0, t, 1);
+        pb.add_output(t, pp1, 1);
+    }
+    let (pnet, pinit, ()) = pb.into_parts();
+    let mut ppipe = NetReductionPipeline::new();
+    ppipe.add_rule(Box::new(DuplicateSilentNetTransitionRule));
+    let pred = pnet.reduce_with(&pinit, &ppipe, &PreservedSet::new());
+    assert_eq!(pred.removed_transitions, 0);
+}
+
+#[test]
+fn variable_access_and_data_var_independence_work_on_custom_guarded_schema() {
+    use std::collections::HashSet;
+    use unipn::{
+        BoolExpr, CmpOp, DataVarIndependence, Expr, IndependenceRelation,
+        StructuralArcIndependence, UnionIndependence, UniversalBuilder, VariableAccess,
+    };
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct ReadsVar(Option<u32>);
+    impl VariableAccess<u32> for ReadsVar {
+        fn read_vars(&self) -> Vec<u32> {
+            self.0.into_iter().collect()
+        }
+    }
+    impl GuardPredicate<State<Vec<u32>, usize>> for ReadsVar {
+        type Output = bool;
+        fn evaluate(&self, ctx: &State<Vec<u32>, usize>) -> bool {
+            self.0.is_none_or(|idx| ctx.extra[idx as usize] == 0)
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct WritesVar(Option<u32>);
+    impl VariableAccess<u32> for WritesVar {
+        fn write_vars(&self) -> Vec<u32> {
+            self.0.into_iter().collect()
+        }
+    }
+    impl StateUpdater<State<Vec<u32>, usize>> for WritesVar {
+        type Error = Infallible;
+        fn apply(&self, ctx: &mut State<Vec<u32>, usize>) -> Result<(), Infallible> {
+            if let Some(idx) = self.0 {
+                ctx.extra[idx as usize] = 1;
+            }
+            Ok(())
+        }
+    }
+
+    type VarGuarded = GuardedSchema<ReadsVar, WritesVar>;
+    let mut b: NetBuilder<VarGuarded> = NetBuilder::new();
+    let p0 = b.add_place_with_tokens("p0", 1);
+    let p1 = b.add_place_with_tokens("p1", 0);
+    let q0 = b.add_place_with_tokens("q0", 1);
+    let q1 = b.add_place_with_tokens("q1", 0);
+    let r0 = b.add_place_with_tokens("r0", 1);
+    let r1 = b.add_place_with_tokens("r1", 0);
+
+    // t_w0 writes var 0; t_r0 reads var 0 (dependent); t_w1 writes var 1 (independent of both).
+    let t_w0 = b.add_transition_with("w0", (), (), (), ReadsVar(None), WritesVar(Some(0)), ());
+    let t_r0 = b.add_transition_with("r0", (), (), (), ReadsVar(Some(0)), WritesVar(None), ());
+    let t_w1 = b.add_transition_with("w1", (), (), (), ReadsVar(None), WritesVar(Some(1)), ());
+    b.add_input(p0, t_w0, 1);
+    b.add_output(t_w0, p1, 1);
+    b.add_input(q0, t_r0, 1);
+    b.add_output(t_r0, q1, 1);
+    b.add_input(r0, t_w1, 1);
+    b.add_output(t_w1, r1, 1);
+    let (net, m0, ()) = b.into_parts();
+
+    let data_indep = DataVarIndependence::<u32>::from_net(&net, HashSet::new());
+    let st = State::new(m0, vec![0u32, 0u32]);
+    assert!(data_indep.are_dependent(&st, &t_w0, &t_r0));
+    assert!(!data_indep.are_dependent(&st, &t_w0, &t_w1));
+    assert!(!data_indep.are_dependent(&st, &t_r0, &t_w1));
+
+    let combined = UnionIndependence(
+        StructuralArcIndependence::from_net(&net, HashSet::new()),
+        data_indep,
+    );
+    let snet = StatefulNet::new(&net);
+    let full = explore(&snet, st.clone(), &AnalysisConfig::default());
+    let por = PorExplorer::new(
+        AnalysisConfig::default(),
+        PorPreservation::Safety,
+        IndependenceAmpleSelector::new(combined),
+    )
+    .explore(&snet, st)
+    .unwrap();
+    assert!(por.state_count() < full.state_count());
+
+    // `DataVarIndependence::from_model` also extracts variables directly from
+    // `BoolExpr` guards and `VarUpdate` RHS expressions even when `ext.reads_vars` is empty.
+    let mut ub = UniversalBuilder::new();
+    let u0 = ub.add_labeled_place("u0", "u0", 1);
+    let u1 = ub.add_labeled_place("u1", "u1", 0);
+    let v0 = ub.add_labeled_place("v0", "v0", 1);
+    let v1 = ub.add_labeled_place("v1", "v1", 0);
+    let tw = ub.add_data_transition(
+        "write_x",
+        "wx",
+        unipn::TransitionDataSpec {
+            update: Some([("x".to_string(), Expr::const_int(1))].into_iter().collect()),
+            ..Default::default()
+        },
+    );
+    let tr = ub.add_data_transition(
+        "read_x",
+        "rx",
+        unipn::TransitionDataSpec {
+            guard: Some(BoolExpr::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(Expr::var("x")),
+                rhs: Box::new(Expr::const_int(1)),
+            }),
+            ..Default::default()
+        },
+    );
+    ub.add_input(u0, tw, 1);
+    ub.add_output(tw, u1, 1);
+    ub.add_input(v0, tr, 1);
+    ub.add_output(tr, v1, 1);
+    let umodel = ub.build_model();
+    let uindep = DataVarIndependence::from_model(&umodel, HashSet::new());
+    let um0 = umodel.initial_count_marking().unwrap();
+    assert!(uindep.are_dependent(&um0, &tw, &tr));
+}
+
+#[test]
+fn query_spec_deadlock_freedom_outside_works_across_dyn_backends() {
+    use unipn::{
+        BackendVerdict, BuiltinHigherOrderBackend, BuiltinLpnBackend, HigherOrderConfig,
+        PnBackend, QuerySpec, UniversalBuilder,
+    };
+
+    // Workflow net: p_start + p_res -> p_work -> p_done + p_res (clean terminal).
+    let mut b = UniversalBuilder::new();
+    let p_start = b.add_labeled_place("start", "start", 1);
+    let p_work = b.add_labeled_place("work", "work", 0);
+    let p_done = b.add_labeled_place("done", "done", 0);
+    let p_res = b.add_labeled_place("res", "res", 1);
+    let t_enter = b.add_labeled_transition("enter", "enter");
+    let t_exit = b.add_labeled_transition("exit", "exit");
+    b.add_input(p_start, t_enter, 1);
+    b.add_input(p_res, t_enter, 1);
+    b.add_output(t_enter, p_work, 1);
+    b.add_input(p_work, t_exit, 1);
+    b.add_output(t_exit, p_done, 1);
+    b.add_output(t_exit, p_res, 1);
+    let clean_model = b.build_model();
+
+    let allowed: BTreeSet<PlaceId> = [p_done, p_res].into_iter().collect();
+    let query = QuerySpec::DeadlockFreedomOutside {
+        allowed_places: allowed.clone(),
+    };
+    let lpn_backend = BuiltinLpnBackend::new(AnalysisConfig::default());
+    let ho_backend = BuiltinHigherOrderBackend::new(AnalysisConfig::default(), HigherOrderConfig::default());
+    let backends: [&dyn PnBackend; 2] = [&lpn_backend, &ho_backend];
+
+    for backend in backends {
+        assert_eq!(
+            backend.verify(&clean_model, &QuerySpec::DeadlockFreedom).verdict,
+            BackendVerdict::Violated
+        );
+        assert_eq!(
+            backend.verify(&clean_model, &query).verdict,
+            BackendVerdict::Satisfied
+        );
+        let bad_query = QuerySpec::DeadlockFreedomOutside {
+            allowed_places: [PlaceId(99)].into_iter().collect(),
+        };
+        assert_eq!(
+            backend.verify(&clean_model, &bad_query).verdict,
+            BackendVerdict::Unsupported
+        );
+    }
+
+    // Deadlocking net: gets stuck in `p_work` (outside `allowed_places`).
+    let mut db = UniversalBuilder::new();
+    let ds = db.add_labeled_place("start", "start", 1);
+    let dw = db.add_labeled_place("work", "work", 0);
+    let dd = db.add_labeled_place("done", "done", 0);
+    let te = db.add_labeled_transition("enter", "enter");
+    db.add_input(ds, te, 1);
+    db.add_output(te, dw, 1);
+    let stuck_model = db.build_model();
+    let stuck_q = QuerySpec::DeadlockFreedomOutside {
+        allowed_places: [dd].into_iter().collect(),
+    };
+    for backend in backends {
+        let res = backend.verify(&stuck_model, &stuck_q);
+        assert_eq!(res.verdict, BackendVerdict::Violated);
+        assert_eq!(res.witness.len(), 1);
+    }
+
+    #[cfg(feature = "json")]
+    {
+        let encoded = serde_json::to_string(&query).unwrap();
+        let decoded: QuerySpec = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, query);
+    }
+}
+
+#[test]
+fn lift_to_universal_preserves_guards_updates_metadata_and_data_store() {
+    use unipn::{
+        BoolExpr, CmpOp, DataStoreSpec, DataVal, Expr, LiftToUniversal, ProfileFlag,
+        UniversalPlaceExt, UniversalTransitionExt, VarUpdate,
+    };
+
+    struct CustomLifter;
+    impl LiftToUniversal<GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>>
+        for CustomLifter
+    {
+        type PlaceLabel = String;
+        type TransitionLabel = String;
+        type PlaceExt = ();
+        type TransitionExt = ();
+        type ArcExt = ();
+
+        fn place_label(
+            &self,
+            place: &Place<GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>>,
+        ) -> String {
+            place.label.clone()
+        }
+
+        fn transition_label(
+            &self,
+            transition: &Transition<
+                GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>,
+            >,
+        ) -> String {
+            transition.label.clone()
+        }
+
+        fn place_capacity(
+            &self,
+            place: &Place<GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>>,
+        ) -> BoundedCapacity {
+            place.capacity
+        }
+
+        fn place_ext(
+            &self,
+            place: &Place<GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>>,
+        ) -> UniversalPlaceExt {
+            let mut ext = UniversalPlaceExt::default();
+            ext.metadata.insert("origin".into(), place.name.clone());
+            ext
+        }
+
+        fn transition_guard(
+            &self,
+            transition: &Transition<
+                GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>,
+            >,
+        ) -> Option<BoolExpr> {
+            Some(transition.guard.clone())
+        }
+
+        fn transition_update(
+            &self,
+            transition: &Transition<
+                GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>,
+            >,
+        ) -> Option<VarUpdate> {
+            (!transition.update.is_empty()).then(|| transition.update.clone())
+        }
+
+        fn transition_ext(
+            &self,
+            transition: &Transition<
+                GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>,
+            >,
+        ) -> UniversalTransitionExt {
+            let mut ext = UniversalTransitionExt::default();
+            ext.metadata.insert("kind".into(), transition.label.clone());
+            ext
+        }
+
+        fn data_store(&self) -> DataStoreSpec {
+            let mut store = DataStoreSpec::new();
+            store.init_vars.insert("flag".into(), DataVal::int(0));
+            store
+        }
+    }
+
+    type MySchema = GuardedSchema<BoolExpr, VarUpdate, String, String, BoundedCapacity>;
+    let mut b: NetBuilder<MySchema> = NetBuilder::new();
+    let p0 = b.add_place_with("p0", "ready".into(), BoundedCapacity::reject(1), (), 1);
+    let p1 = b.add_place_with("p1", "done".into(), BoundedCapacity::reject(1), (), 0);
+    let guard = BoolExpr::Cmp {
+        op: CmpOp::Eq,
+        lhs: Box::new(Expr::var("flag")),
+        rhs: Box::new(Expr::const_int(0)),
+    };
+    let update: VarUpdate = [("flag".into(), Expr::const_int(1))].into_iter().collect();
+    let t0 = b.add_transition_with(
+        "step",
+        "fire".into(),
+        (),
+        (),
+        guard.clone(),
+        update.clone(),
+        (),
+    );
+    b.add_input(p0, t0, 1);
+    b.add_output(t0, p1, 1);
+    let (net, init, ()) = b.into_parts();
+
+    let model = UniversalModel::lift_with(&net, &init, &CustomLifter);
+    assert_eq!(model.validate(), Ok(()));
+    assert!(model.profiles.contains(ProfileFlag::Data));
+    assert_eq!(model.net.places[0].ext.metadata.get("origin").map(String::as_str), Some("p0"));
+    assert_eq!(model.net.transitions[0].guard, Some(guard));
+    assert_eq!(model.net.transitions[0].update, Some(update));
+    assert_eq!(model.net.transitions[0].ext.metadata.get("kind").map(String::as_str), Some("fire"));
+    assert_eq!(model.data_store.init_vars.get("flag"), Some(&DataVal::int(0)));
+}

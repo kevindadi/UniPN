@@ -160,6 +160,38 @@ pub struct ArcDataSpec {
     pub output_terms: Vec<TokenOutputTerm>,
 }
 
+impl crate::net::VariableAccess<String> for ArcDataSpec {
+    fn read_vars(&self) -> Vec<String> {
+        let mut vars = std::collections::BTreeSet::new();
+        if let Some(guard) = &self.guard {
+            guard.collect_vars(&mut vars);
+        }
+        if let Some(update) = &self.update {
+            for expr in update.values() {
+                expr.collect_vars(&mut vars);
+            }
+        }
+        for term in &self.input_patterns {
+            term.multiplicity.collect_vars(&mut vars);
+        }
+        for term in &self.output_terms {
+            term.value.collect_vars(&mut vars);
+            term.multiplicity.collect_vars(&mut vars);
+        }
+        vars.into_iter().collect()
+    }
+
+    fn write_vars(&self) -> Vec<String> {
+        let mut vars = std::collections::BTreeSet::new();
+        vars.extend(self.drop_vars.iter().cloned());
+        vars.extend(self.havoc_vars.iter().cloned());
+        if let Some(update) = &self.update {
+            vars.extend(update.keys().cloned());
+        }
+        vars.into_iter().collect()
+    }
+}
+
 impl ArcDataSpec {
     /// Create an arc inscription carrying a guard.
     pub fn guard(expr: BoolExpr) -> Self {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::net::{ArcDir, CapacityPolicy, Marking, Net, NetSchema, NodeLabel, PlaceCapacity, PlaceId};
 use crate::universal::{ProfileFlag, UnipnProfile, UniversalModel};
 
-use super::invariants::{FarkasLimits, InvariantStatus, p_semiflows};
+use super::invariants::{FarkasLimits, InvariantStatus, p_invariant_status, p_semiflows};
 
 /// Comparison operator for a linear constraint row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -333,6 +333,120 @@ impl<PL: NodeLabel, TL: NodeLabel, PE, TE, AE> StructuralProver<PL, TL, PE, TE, 
                         continue;
                     }
                     let Some(total) = flow.weighted_sum(&model.initial) else {
+                        continue;
+                    };
+                    let yp = u128::from(flow.coefficient(*place));
+                    if yp > total {
+                        return StructuralVerdict::Proven {
+                            detail: format!(
+                                "P-invariant proves y[p{}] ({yp}) > y^T M0 ({total})",
+                                place.index()
+                            ),
+                        };
+                    }
+                }
+                StructuralVerdict::Inconclusive {
+                    reason: "no holding P-invariant proves place unreachable".to_string(),
+                }
+            }
+            StructuralProperty::DeadlockFreedom => StructuralVerdict::Inconclusive {
+                reason: "P-invariants alone do not prove deadlock freedom; use a Siphon/Trap prover"
+                    .to_string(),
+            },
+        }
+    }
+}
+
+/// Schema-generic structural proof trait operating directly on any [`Net<S>`]
+/// and its initial marking without requiring conversion to [`UniversalModel`].
+pub trait NetStructuralProver<S: NetSchema> {
+    /// Human-readable prover identifier.
+    fn name(&self) -> &'static str;
+
+    /// Attempt to prove or refute `prop` structurally on `(net, initial)`.
+    fn prove_net(
+        &self,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
+        prop: &StructuralProperty,
+    ) -> StructuralVerdict;
+}
+
+/// Built-in schema-generic [`NetStructuralProver`] deriving mutual-exclusion
+/// and unreachability proofs from Farkas P-semiflows over any [`Net<S>`]
+/// whose place capacities implement [`PlaceCapacity`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NetPInvariantProver {
+    pub limits: FarkasLimits,
+}
+
+impl NetPInvariantProver {
+    /// Construct a schema-generic P-invariant prover with the given Farkas row limit.
+    pub fn new(limits: FarkasLimits) -> Self {
+        Self { limits }
+    }
+}
+
+impl<S> NetStructuralProver<S> for NetPInvariantProver
+where
+    S: NetSchema,
+    S::Capacity: PlaceCapacity,
+{
+    fn name(&self) -> &'static str {
+        "net-p-invariant"
+    }
+
+    fn prove_net(
+        &self,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
+        prop: &StructuralProperty,
+    ) -> StructuralVerdict {
+        let flows = match p_semiflows(net, self.limits) {
+            Ok(f) => f,
+            Err(err) => {
+                return StructuralVerdict::Inconclusive {
+                    reason: err.to_string(),
+                };
+            }
+        };
+
+        match prop {
+            StructuralProperty::MutualExclusion { p1, p2 } => {
+                if p1 == p2 {
+                    return StructuralVerdict::Inconclusive {
+                        reason: "mutual exclusion requires two distinct places".to_string(),
+                    };
+                }
+                for flow in &flows {
+                    if p_invariant_status(net, flow, initial) != InvariantStatus::Holds {
+                        continue;
+                    }
+                    let Some(total) = flow.weighted_sum(initial) else {
+                        continue;
+                    };
+                    let y1 = u128::from(flow.coefficient(*p1));
+                    let y2 = u128::from(flow.coefficient(*p2));
+                    if y1 > 0 && y2 > 0 && y1.saturating_add(y2) > total {
+                        return StructuralVerdict::Proven {
+                            detail: format!(
+                                "P-invariant proves y[p{}] ({y1}) + y[p{}] ({y2}) > y^T M0 ({total})",
+                                p1.index(),
+                                p2.index()
+                            ),
+                        };
+                    }
+                }
+                StructuralVerdict::Inconclusive {
+                    reason: "no holding P-invariant excludes simultaneous marking".to_string(),
+                }
+            }
+            StructuralProperty::PlaceUnreachable { place } => {
+                for flow in &flows {
+                    if p_invariant_status(net, flow, initial) != InvariantStatus::Holds {
+                        continue;
+                    }
+                    let Some(total) = flow.weighted_sum(initial) else {
                         continue;
                     };
                     let yp = u128::from(flow.coefficient(*place));
