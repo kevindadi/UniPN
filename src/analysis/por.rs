@@ -220,6 +220,470 @@ pub fn explore_por<P: PorSystem>(
     }
 }
 
+// ──────────────────── State-Action Polymorphic POR ────────────────────
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::convert::Infallible;
+
+use crate::net::{ArcDir, Net, PlaceId, TransitionId};
+use crate::universal::UniversalModel;
+
+use super::{
+    ActionTransition, AnalysisConfig, ReachabilityGraph, SearchStrategy, StateExplorer,
+    TransitionSystem,
+};
+
+/// Temporal equivalence class preserved by partial-order reduction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PorPreservation {
+    /// Preserves deadlocks and reachability/safety properties.
+    #[default]
+    Safety,
+    /// Preserves deadlocks and linear-time stutter-invariant liveness (LTL-X).
+    Liveness,
+    /// Preserves branching-time equivalence (CTL*-X) via C4 singleton ample sets.
+    Branching,
+}
+
+/// Polymorphic state- and action-aware independence & visibility oracle.
+///
+/// Supports arbitrary Petri-net formalisms (6-arc P/T, DPN data variables,
+/// CPN bindings, static preemption priorities, and composed combinations).
+pub trait IndependenceRelation<S, A> {
+    /// Return `true` if `a1` and `a2` may interact (enable/disable or fail to
+    /// commute) from `state`. Must be conservative (sound over-approximation).
+    fn are_dependent(&self, state: &S, a1: &A, a2: &A) -> bool;
+
+    /// Return `true` if firing `action` from `state` may change an observed
+    /// atomic proposition (C2 invisibility).
+    fn is_visible(&self, state: &S, action: &A) -> bool;
+}
+
+/// Structural 6-arc dependency relation derived from any [`Net<PK, TK, AK>`].
+///
+/// Captures all `Input`, `Output`, `Read`, `Inhibitor`, `Reset`, and
+/// `Broadcast` conflicts, including `Output`-vs-`Inhibitor`/`Reset`/`Broadcast`.
+#[derive(Clone, Debug)]
+pub struct StructuralArcIndependence {
+    /// `mutated[t]` contains places modified by `Input`, `Output`, `Reset`, or
+    /// `Broadcast` (both source and target).
+    mutated: Vec<BTreeSet<PlaceId>>,
+    /// `read_or_guard[t]` contains places inspected by `Input`, `Read`,
+    /// `Inhibitor`, `Reset`, or `Broadcast`.
+    touched: Vec<BTreeSet<PlaceId>>,
+    /// Transitions explicitly marked visible to properties/detectors.
+    visible: HashSet<TransitionId>,
+}
+
+impl StructuralArcIndependence {
+    /// Build a conservative 6-arc independence table for `net`.
+    pub fn from_net<PK, TK, AK>(
+        net: &Net<PK, TK, AK>,
+        visible: HashSet<TransitionId>,
+    ) -> Self {
+        let n = net.num_transitions();
+        let mut mutated = vec![BTreeSet::new(); n];
+        let mut touched = vec![BTreeSet::new(); n];
+        for t in net.transition_ids() {
+            let ti = t.index();
+            for arc in net.arcs_for(t) {
+                touched[ti].insert(arc.place);
+                match arc.direction {
+                    ArcDir::Input | ArcDir::Output | ArcDir::Reset => {
+                        mutated[ti].insert(arc.place);
+                    }
+                    ArcDir::Broadcast { to } => {
+                        mutated[ti].insert(arc.place);
+                        mutated[ti].insert(to);
+                        touched[ti].insert(to);
+                    }
+                    ArcDir::Read | ArcDir::Inhibitor => {}
+                }
+            }
+        }
+        Self {
+            mutated,
+            touched,
+            visible,
+        }
+    }
+
+    fn pair_dependent(&self, t1: TransitionId, t2: TransitionId) -> bool {
+        if t1 == t2 {
+            return true;
+        }
+        let i = t1.index();
+        let j = t2.index();
+        if i >= self.mutated.len() || j >= self.mutated.len() {
+            return true;
+        }
+        !self.mutated[i].is_disjoint(&self.touched[j])
+            || !self.mutated[j].is_disjoint(&self.touched[i])
+    }
+}
+
+impl<S, A: ActionTransition> IndependenceRelation<S, A> for StructuralArcIndependence {
+    fn are_dependent(&self, _state: &S, a1: &A, a2: &A) -> bool {
+        self.pair_dependent(a1.transition_id(), a2.transition_id())
+    }
+
+    fn is_visible(&self, _state: &S, action: &A) -> bool {
+        self.visible.contains(&action.transition_id())
+    }
+}
+
+/// Data-variable read/write dependency relation derived from a [`UniversalModel`].
+#[derive(Clone, Debug)]
+pub struct DataVarIndependence {
+    reads: Vec<BTreeSet<String>>,
+    writes: Vec<BTreeSet<String>>,
+    visible: HashSet<TransitionId>,
+}
+
+impl DataVarIndependence {
+    /// Build a conservative data-variable independence table from `model`.
+    pub fn from_model<PL, TL>(
+        model: &UniversalModel<PL, TL>,
+        visible: HashSet<TransitionId>,
+    ) -> Self {
+        let n = model.net.num_transitions();
+        let mut reads = vec![BTreeSet::new(); n];
+        let mut writes = vec![BTreeSet::new(); n];
+        for t in &model.net.transitions {
+            let ti = t.id.index();
+            if let Some(data) = &t.kind.data {
+                reads[ti].extend(data.reads_vars.iter().cloned());
+                writes[ti].extend(data.writes_vars.iter().cloned());
+            }
+            for arc in model.net.arcs_for(t.id) {
+                if let Some(data) = &arc.kind.data {
+                    writes[ti].extend(data.drop_vars.iter().cloned());
+                    writes[ti].extend(data.havoc_vars.iter().cloned());
+                    if let Some(upd) = &data.update {
+                        writes[ti].extend(upd.keys().cloned());
+                    }
+                }
+            }
+        }
+        Self {
+            reads,
+            writes,
+            visible,
+        }
+    }
+}
+
+impl<S, A: ActionTransition> IndependenceRelation<S, A> for DataVarIndependence {
+    fn are_dependent(&self, _state: &S, a1: &A, a2: &A) -> bool {
+        let t1 = a1.transition_id().index();
+        let t2 = a2.transition_id().index();
+        if t1 >= self.writes.len() || t2 >= self.writes.len() {
+            return true;
+        }
+        !self.writes[t1].is_disjoint(&self.writes[t2])
+            || !self.writes[t1].is_disjoint(&self.reads[t2])
+            || !self.writes[t2].is_disjoint(&self.reads[t1])
+    }
+
+    fn is_visible(&self, _state: &S, action: &A) -> bool {
+        self.visible.contains(&action.transition_id())
+    }
+}
+
+/// Static preemption-priority dependency relation: transitions with distinct
+/// static priorities can preempt each other and are conservatively dependent.
+#[derive(Clone, Debug)]
+pub struct PriorityIndependence {
+    priorities: Vec<i32>,
+}
+
+impl PriorityIndependence {
+    /// Build a static-priority independence table from `model`.
+    pub fn from_model<PL, TL>(model: &UniversalModel<PL, TL>) -> Self {
+        let priorities = model.net.transitions.iter().map(|t| t.kind.priority).collect();
+        Self { priorities }
+    }
+}
+
+impl<S, A: ActionTransition> IndependenceRelation<S, A> for PriorityIndependence {
+    fn are_dependent(&self, _state: &S, a1: &A, a2: &A) -> bool {
+        let t1 = a1.transition_id().index();
+        let t2 = a2.transition_id().index();
+        match (self.priorities.get(t1), self.priorities.get(t2)) {
+            (Some(p1), Some(p2)) => p1 != p2,
+            _ => true,
+        }
+    }
+
+    fn is_visible(&self, _state: &S, _action: &A) -> bool {
+        false
+    }
+}
+
+/// Sound disjunction of two [`IndependenceRelation`]s (`dependent = i1 || i2`,
+/// `visible = i1 || i2`), allowing multi-formalism composition (e.g. 6-arc +
+/// data variables + static priorities).
+#[derive(Clone, Debug)]
+pub struct UnionIndependence<I1, I2>(pub I1, pub I2);
+
+impl<S, A, I1, I2> IndependenceRelation<S, A> for UnionIndependence<I1, I2>
+where
+    I1: IndependenceRelation<S, A>,
+    I2: IndependenceRelation<S, A>,
+{
+    fn are_dependent(&self, state: &S, a1: &A, a2: &A) -> bool {
+        self.0.are_dependent(state, a1, a2) || self.1.are_dependent(state, a1, a2)
+    }
+
+    fn is_visible(&self, state: &S, action: &A) -> bool {
+        self.0.is_visible(state, action) || self.1.is_visible(state, action)
+    }
+}
+
+/// Pluggable ample-set selector parameterized by a [`TransitionSystem`].
+pub trait AmpleSelector<TS: TransitionSystem> {
+    /// Select a sound ample subset of `enabled` indices satisfying C0–C4
+    /// under `preservation` and the caller-supplied `cycle_proviso_ok` check.
+    fn select_ample(
+        &self,
+        state: &TS::State,
+        enabled: &[TS::Action],
+        preservation: PorPreservation,
+        cycle_proviso_ok: &dyn Fn(&[usize]) -> bool,
+    ) -> AmpleSelection;
+}
+
+/// Default [`AmpleSelector`] backed by any [`IndependenceRelation`].
+#[derive(Clone, Debug)]
+pub struct IndependenceAmpleSelector<I> {
+    pub independence: I,
+}
+
+impl<I> IndependenceAmpleSelector<I> {
+    /// Wrap an [`IndependenceRelation`] into an [`AmpleSelector`].
+    pub fn new(independence: I) -> Self {
+        Self { independence }
+    }
+}
+
+impl<TS: TransitionSystem, I: IndependenceRelation<TS::State, TS::Action>> AmpleSelector<TS>
+    for IndependenceAmpleSelector<I>
+{
+    fn select_ample(
+        &self,
+        state: &TS::State,
+        enabled: &[TS::Action],
+        preservation: PorPreservation,
+        cycle_proviso_ok: &dyn Fn(&[usize]) -> bool,
+    ) -> AmpleSelection {
+        if enabled.len() <= 1 {
+            return AmpleSelection {
+                indices: (0..enabled.len()).collect(),
+                reduced: false,
+            };
+        }
+
+        // First try singleton invisible candidates (strictly satisfies C4 under Branching).
+        for i in 0..enabled.len() {
+            if self.independence.is_visible(state, &enabled[i]) {
+                continue;
+            }
+            let independent_of_rest = (0..enabled.len()).all(|j| {
+                j == i || !self.independence.are_dependent(state, &enabled[i], &enabled[j])
+            });
+            if independent_of_rest && cycle_proviso_ok(&[i]) {
+                return AmpleSelection {
+                    indices: vec![i],
+                    reduced: true,
+                };
+            }
+        }
+
+        if preservation == PorPreservation::Branching {
+            return AmpleSelection {
+                indices: (0..enabled.len()).collect(),
+                reduced: false,
+            };
+        }
+
+        // For Safety/Liveness, attempt dependency-closed proper invisible subsets.
+        for seed in 0..enabled.len() {
+            if self.independence.is_visible(state, &enabled[seed]) {
+                continue;
+            }
+            let mut subset = vec![seed];
+            let mut in_subset = vec![false; enabled.len()];
+            in_subset[seed] = true;
+            let mut ok = true;
+            let mut cursor = 0usize;
+            while cursor < subset.len() {
+                let u = subset[cursor];
+                cursor += 1;
+                for v in 0..enabled.len() {
+                    if !in_subset[v]
+                        && self.independence.are_dependent(state, &enabled[u], &enabled[v])
+                    {
+                        if self.independence.is_visible(state, &enabled[v]) {
+                            ok = false;
+                            break;
+                        }
+                        in_subset[v] = true;
+                        subset.push(v);
+                    }
+                }
+                if !ok || subset.len() == enabled.len() {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && subset.len() < enabled.len() {
+                subset.sort_unstable();
+                if cycle_proviso_ok(&subset) {
+                    return AmpleSelection {
+                        indices: subset,
+                        reduced: true,
+                    };
+                }
+            }
+        }
+
+        AmpleSelection {
+            indices: (0..enabled.len()).collect(),
+            reduced: false,
+        }
+    }
+}
+
+/// Pluggable [`StateExplorer`] applying ample-set POR with C3 cycle proviso
+/// (BFS unvisited / DFS on-stack) and full `truncated_frontier` tracking.
+#[derive(Clone, Debug)]
+pub struct PorExplorer<Sel> {
+    pub config: AnalysisConfig,
+    pub preservation: PorPreservation,
+    pub selector: Sel,
+}
+
+impl<Sel> PorExplorer<Sel> {
+    /// Construct a POR-enabled [`StateExplorer`].
+    pub fn new(config: AnalysisConfig, preservation: PorPreservation, selector: Sel) -> Self {
+        Self {
+            config,
+            preservation,
+            selector,
+        }
+    }
+}
+
+impl<TS: TransitionSystem, Sel: AmpleSelector<TS>> StateExplorer<TS> for PorExplorer<Sel> {
+    type Graph = ReachabilityGraph<TS::State, TS::Action>;
+    type Error = Infallible;
+
+    fn explore(&self, sys: &TS, initial: TS::State) -> Result<Self::Graph, Self::Error> {
+        let mut states = Vec::new();
+        let mut seen: HashMap<TS::State, usize> = HashMap::new();
+        let mut edges = Vec::new();
+        let mut preds = Vec::new();
+        let mut blocked = Vec::new();
+        let mut truncated = false;
+        let mut truncated_frontier = Vec::new();
+
+        if self.config.max_states == 0 {
+            return Ok(ReachabilityGraph::from_parts(
+                states, edges, 0, blocked, true, preds,
+            ));
+        }
+
+        seen.insert(initial.clone(), 0);
+        states.push(initial);
+        preds.push(None);
+
+        let mut pending = VecDeque::from([0usize]);
+        let mut on_stack = HashSet::new();
+        if self.config.strategy == SearchStrategy::Dfs {
+            on_stack.insert(0usize);
+        }
+
+        while let Some(idx) = match self.config.strategy {
+            SearchStrategy::Bfs => pending.pop_front(),
+            SearchStrategy::Dfs => pending.pop_back(),
+        } {
+            let state = states[idx].clone();
+            let enabled = sys.enabled_actions(&state);
+            if enabled.is_empty() {
+                blocked.push(idx);
+                if self.config.strategy == SearchStrategy::Dfs {
+                    on_stack.remove(&idx);
+                }
+                continue;
+            }
+
+            let successors: Vec<Option<TS::State>> = enabled
+                .iter()
+                .map(|a| sys.successor_action(&state, a))
+                .collect();
+
+            let selection = self.selector.select_ample(
+                &state,
+                &enabled,
+                self.preservation,
+                &|cand| match self.config.strategy {
+                    SearchStrategy::Bfs => cand.iter().all(|&i| {
+                        successors[i]
+                            .as_ref()
+                            .is_some_and(|next| !seen.contains_key(next))
+                    }),
+                    SearchStrategy::Dfs => cand.iter().all(|&i| {
+                        successors[i]
+                            .as_ref()
+                            .is_some_and(|next| {
+                                seen.get(next).is_none_or(|id| !on_stack.contains(id))
+                            })
+                    }),
+                },
+            );
+
+            let mut hit_cap = false;
+            for i in selection.indices {
+                let Some(next) = successors[i].clone() else {
+                    continue;
+                };
+                if let Some(&target) = seen.get(&next) {
+                    edges.push((idx, target, enabled[i].clone()));
+                } else if states.len() >= self.config.max_states {
+                    truncated = true;
+                    hit_cap = true;
+                } else {
+                    let target = states.len();
+                    seen.insert(next.clone(), target);
+                    states.push(next);
+                    preds.push(Some((idx, enabled[i].clone())));
+                    edges.push((idx, target, enabled[i].clone()));
+                    pending.push_back(target);
+                    if self.config.strategy == SearchStrategy::Dfs {
+                        on_stack.insert(target);
+                    }
+                }
+            }
+            if hit_cap {
+                truncated_frontier.push(idx);
+            }
+            if self.config.strategy == SearchStrategy::Dfs {
+                on_stack.remove(&idx);
+            }
+        }
+
+        if truncated {
+            truncated_frontier.extend(pending.drain(..));
+        }
+
+        Ok(
+            ReachabilityGraph::from_parts(states, edges, 0, blocked, truncated, preds)
+                .with_truncated_frontier(truncated_frontier),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

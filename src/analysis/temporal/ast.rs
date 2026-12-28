@@ -95,7 +95,60 @@ pub enum LtlFormula<A> {
     },
 }
 
-/// Fairness assumptions restricting infinite paths evaluated by LTL checking.
+/// Propositional Boolean expression over atoms used inside compound fairness
+/// constraints.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum FairnessExpr<A> {
+    True,
+    False,
+    Atom {
+        atom: A,
+    },
+    Not {
+        arg: Box<FairnessExpr<A>>,
+    },
+    And {
+        args: Vec<FairnessExpr<A>>,
+    },
+    Or {
+        args: Vec<FairnessExpr<A>>,
+    },
+}
+
+impl<A> FairnessExpr<A> {
+    /// Evaluate this Boolean fairness expression against a point-wise atom predicate.
+    pub fn eval(&self, eval_atom: &impl Fn(&A) -> bool) -> bool {
+        match self {
+            Self::True => true,
+            Self::False => false,
+            Self::Atom { atom } => eval_atom(atom),
+            Self::Not { arg } => !arg.eval(eval_atom),
+            Self::And { args } => args.iter().all(|a| a.eval(eval_atom)),
+            Self::Or { args } => args.iter().any(|a| a.eval(eval_atom)),
+        }
+    }
+
+    /// Render a deterministic human-readable description.
+    pub fn format(&self, fmt_atom: &impl Fn(&A) -> String) -> String {
+        match self {
+            Self::True => "true".to_owned(),
+            Self::False => "false".to_owned(),
+            Self::Atom { atom } => fmt_atom(atom),
+            Self::Not { arg } => format!("not ({})", arg.format(fmt_atom)),
+            Self::And { args } => {
+                let parts: Vec<String> = args.iter().map(|a| a.format(fmt_atom)).collect();
+                format!("({})", parts.join(" and "))
+            }
+            Self::Or { args } => {
+                let parts: Vec<String> = args.iter().map(|a| a.format(fmt_atom)).collect();
+                format!("({})", parts.join(" or "))
+            }
+        }
+    }
+}
+
+/// Fairness assumptions restricting infinite paths evaluated by CTL/LTL checking.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FairnessConstraint<A> {
@@ -103,6 +156,51 @@ pub enum FairnessConstraint<A> {
     Justice { atom: A },
     /// Strong fairness (Streett): `GF enabled -> GF taken`.
     Compassion { enabled: A, taken: A },
+    /// Compound weak fairness: `GF expr`.
+    JusticeExpr { expr: FairnessExpr<A> },
+    /// Compound strong fairness: `GF enabled -> GF taken`.
+    CompassionExpr {
+        enabled: FairnessExpr<A>,
+        taken: FairnessExpr<A>,
+    },
+}
+
+/// Past-time Linear Temporal Logic (ptLTL) formula parameterized by atomic
+/// proposition type `A`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PastLtlFormula<A> {
+    True,
+    False,
+    Atom {
+        atom: A,
+    },
+    Not {
+        arg: Box<PastLtlFormula<A>>,
+    },
+    And {
+        args: Vec<PastLtlFormula<A>>,
+    },
+    Or {
+        args: Vec<PastLtlFormula<A>>,
+    },
+    Implies {
+        lhs: Box<PastLtlFormula<A>>,
+        rhs: Box<PastLtlFormula<A>>,
+    },
+    Yesterday {
+        arg: Box<PastLtlFormula<A>>,
+    },
+    Once {
+        arg: Box<PastLtlFormula<A>>,
+    },
+    Historically {
+        arg: Box<PastLtlFormula<A>>,
+    },
+    Since {
+        lhs: Box<PastLtlFormula<A>>,
+        rhs: Box<PastLtlFormula<A>>,
+    },
 }
 
 // ──────────────────── Results & Traces ────────────────────

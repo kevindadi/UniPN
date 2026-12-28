@@ -171,6 +171,22 @@ impl FairnessEval {
                     let tk = (0..num_states).map(|s| eval_atom(s, taken)).collect();
                     compassion.push((en, tk));
                 }
+                FairnessConstraint::JusticeExpr { expr } => {
+                    justice.push(
+                        (0..num_states)
+                            .map(|s| expr.eval(&|a| eval_atom(s, a)))
+                            .collect(),
+                    );
+                }
+                FairnessConstraint::CompassionExpr { enabled, taken } => {
+                    let en = (0..num_states)
+                        .map(|s| enabled.eval(&|a| eval_atom(s, a)))
+                        .collect();
+                    let tk = (0..num_states)
+                        .map(|s| taken.eval(&|a| eval_atom(s, a)))
+                        .collect();
+                    compassion.push((en, tk));
+                }
             }
         }
         Self {

@@ -63,8 +63,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::net::{
-    ArcDir, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, PlaceTokens, TransitionId,
+    ArcDir, CountMarkingView, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, PlaceTokens,
+    TransitionId,
 };
+use crate::universal::{Expr, Op, TokenInit};
 
 /// A minimal-support semiflow: strictly positive coefficients on its support,
 /// sorted by id, with greatest common divisor 1.
@@ -114,14 +116,61 @@ impl<I: Copy + Ord> Semiflow<I> {
 }
 
 impl PSemiflow {
-    /// `yᵀ·M`, or `None` if any support place is symbolic or the sum overflows `u128`.
-    pub fn weighted_sum<T: PlaceTokens>(&self, marking: &Marking<T>) -> Option<u128> {
+    /// `yᵀ·M` over any [`CountMarkingView`], or `None` if any support place is
+    /// symbolic or the sum overflows `u128`.
+    pub fn weighted_sum_view<M: CountMarkingView>(&self, marking: &M) -> Option<u128> {
         self.entries.iter().try_fold(0u128, |sum, &(place, y)| {
-            let count = marking.get(place).map_or(Some(0usize), PlaceTokens::token_count)?;
+            let count = marking.tokens_opt(place)?;
             u128::from(y)
                 .checked_mul(count as u128)
                 .and_then(|term| sum.checked_add(term))
         })
+    }
+
+    /// `yᵀ·M`, or `None` if any support place is symbolic or the sum overflows `u128`.
+    pub fn weighted_sum<T: PlaceTokens>(&self, marking: &Marking<T>) -> Option<u128> {
+        self.weighted_sum_view(marking)
+    }
+
+    /// Symbolic linear sum `∑ y_p * M₀(p)` as an [`Expr`], preserving
+    /// [`TokenInit::Symbolic`] terms for parametric P-invariant checks.
+    pub fn weighted_sum_symbolic(&self, marking: &Marking<TokenInit>) -> Expr {
+        let mut acc: Option<Expr> = None;
+        for &(place, y) in &self.entries {
+            if y == 0 {
+                continue;
+            }
+            let term_base = match marking.get(place) {
+                None | Some(TokenInit::Count(0)) => continue,
+                Some(TokenInit::Count(n)) => Expr::const_int((*n).min(i64::MAX as usize) as i64),
+                Some(TokenInit::Bag(bag)) => {
+                    let n = bag.total_count();
+                    if n == 0 {
+                        continue;
+                    }
+                    Expr::const_int(n.min(i64::MAX as usize) as i64)
+                }
+                Some(TokenInit::Symbolic(expr)) => expr.clone(),
+            };
+            let term = if y == 1 {
+                term_base
+            } else {
+                Expr::BinOp {
+                    op: Op::Mul,
+                    lhs: Box::new(Expr::const_int(y.min(i64::MAX as u64) as i64)),
+                    rhs: Box::new(term_base),
+                }
+            };
+            acc = Some(match acc {
+                None => term,
+                Some(prev) => Expr::BinOp {
+                    op: Op::Add,
+                    lhs: Box::new(prev),
+                    rhs: Box::new(term),
+                },
+            });
+        }
+        acc.unwrap_or_else(|| Expr::const_int(0))
     }
 }
 

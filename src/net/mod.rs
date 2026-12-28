@@ -46,7 +46,7 @@ pub use incidence::{Incidence, IncidenceMatrix};
 pub use labels::{Labeled, canonical};
 pub use places::{ControlSub, PlaceClass};
 pub use roles::{PlaceRole, TransitionRole};
-pub use token::{PlaceTokens, TokenBag};
+pub use token::{PlaceTokens, TokenAlgebra, TokenBag};
 
 /// A place node: fixed `id` + `name`, plus a domain-specific `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -397,6 +397,94 @@ impl<PK, TK, AK> Net<PK, TK, AK> {
     /// Ordinary token-flow matrix `C[p, t] = w_post − w_pre`.
     pub fn incidence_matrix(&self) -> IncidenceMatrix {
         self.incidence().matrix()
+    }
+}
+
+/// Read-only discrete token-count projection over any marking or state container.
+///
+/// Implemented by [`Marking<T>`] (for any [`PlaceTokens`]), custom bit-packed
+/// markings, higher-order states, and timed state classes so structural checks
+/// (deadlocks, invariants) do not require a concrete `Vec<usize>`.
+pub trait CountMarkingView {
+    /// Number of places represented by this marking view.
+    fn num_places(&self) -> usize;
+
+    /// Discrete token count at `place`, or `None` if symbolic/unknown.
+    fn tokens_opt(&self, place: PlaceId) -> Option<usize>;
+
+    /// Whether `place` currently holds zero tokens (symbolic slots return `false`).
+    fn is_empty_at(&self, place: PlaceId) -> bool {
+        self.tokens_opt(place) == Some(0)
+    }
+
+    /// Discrete token count at `place`, defaulting to `0` when absent or symbolic.
+    fn tokens_or_zero(&self, place: PlaceId) -> usize {
+        self.tokens_opt(place).unwrap_or(0)
+    }
+
+    /// All place IDs that are currently non-empty.
+    fn populated_places(&self) -> Vec<PlaceId> {
+        (0..self.num_places())
+            .map(PlaceId)
+            .filter(|&p| !self.is_empty_at(p))
+            .collect()
+    }
+}
+
+/// Mutable discrete token-count view for custom marking representations.
+pub trait CountMarkingMut: CountMarkingView {
+    /// Set the token count of `place`; returns `false` if out of bounds.
+    fn set_tokens(&mut self, place: PlaceId, count: usize) -> bool;
+}
+
+/// Generic per-place token storage trait decoupled from `Marking<T>(Vec<T>)`.
+pub trait TokenStore<T: PlaceTokens> {
+    /// Number of place slots in this store.
+    fn len(&self) -> usize;
+
+    /// Whether this store has zero place slots.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Borrow the token container at `place`.
+    fn get_slot(&self, place: PlaceId) -> Option<&T>;
+
+    /// Replace the token container at `place`; returns `false` if out of bounds.
+    fn set_token_slot(&mut self, place: PlaceId, value: T) -> bool;
+}
+
+impl<T: PlaceTokens> CountMarkingView for Marking<T> {
+    fn num_places(&self) -> usize {
+        self.0.len()
+    }
+
+    fn tokens_opt(&self, place: PlaceId) -> Option<usize> {
+        self.get(place).map_or(Some(0), PlaceTokens::token_count)
+    }
+
+    fn is_empty_at(&self, place: PlaceId) -> bool {
+        self.get(place).is_none_or(PlaceTokens::is_empty_place)
+    }
+}
+
+impl CountMarkingMut for Marking<usize> {
+    fn set_tokens(&mut self, place: PlaceId, count: usize) -> bool {
+        self.set_slot(place, count)
+    }
+}
+
+impl<T: PlaceTokens> TokenStore<T> for Marking<T> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get_slot(&self, place: PlaceId) -> Option<&T> {
+        self.get(place)
+    }
+
+    fn set_token_slot(&mut self, place: PlaceId, value: T) -> bool {
+        self.set_slot(place, value)
     }
 }
 

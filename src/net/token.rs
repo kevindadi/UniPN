@@ -18,6 +18,26 @@ pub trait PlaceTokens: Clone {
     fn token_count(&self) -> Option<usize>;
 }
 
+/// Algebraic operations over a per-place token container (ordinary `usize`
+/// counts, colored/data [`TokenBag<V>`] multisets, or custom domain tokens).
+pub trait TokenAlgebra: PlaceTokens + Sized {
+    /// The zero/empty token value for a place.
+    fn empty() -> Self;
+
+    /// Whether `self` is pointwise covered by (less than or equal to) `available`.
+    fn is_covered_by(&self, available: &Self) -> bool;
+
+    /// Add `other` to `self`, returning `None` on arithmetic overflow.
+    fn checked_add_tokens(&self, other: &Self) -> Option<Self>;
+
+    /// Subtract `other` from `self`, returning `None` if `other` is not covered by `self`.
+    fn checked_sub_tokens(&self, other: &Self) -> Option<Self>;
+
+    /// Add `other` to `self`, clamping to `capacity` when finite and returning
+    /// `(updated, overflowed)`.
+    fn saturating_add_capped(&self, other: &Self, capacity: Option<usize>) -> (Self, bool);
+}
+
 impl PlaceTokens for usize {
     fn is_empty_place(&self) -> bool {
         *self == 0
@@ -25,6 +45,34 @@ impl PlaceTokens for usize {
 
     fn token_count(&self) -> Option<usize> {
         Some(*self)
+    }
+}
+
+impl TokenAlgebra for usize {
+    fn empty() -> Self {
+        0
+    }
+
+    fn is_covered_by(&self, available: &Self) -> bool {
+        *self <= *available
+    }
+
+    fn checked_add_tokens(&self, other: &Self) -> Option<Self> {
+        self.checked_add(*other)
+    }
+
+    fn checked_sub_tokens(&self, other: &Self) -> Option<Self> {
+        self.checked_sub(*other)
+    }
+
+    fn saturating_add_capped(&self, other: &Self, capacity: Option<usize>) -> (Self, bool) {
+        let sum = self.saturating_add(*other);
+        let overflow_usize = self.checked_add(*other).is_none();
+        match capacity {
+            Some(cap) if sum > cap => (cap, true),
+            Some(cap) if overflow_usize => (cap, true),
+            _ => (sum, overflow_usize),
+        }
     }
 }
 
@@ -199,5 +247,73 @@ impl<V: Clone + Ord> PlaceTokens for TokenBag<V> {
 
     fn token_count(&self) -> Option<usize> {
         Some(self.total_count())
+    }
+}
+
+impl<V: Clone + Ord> TokenAlgebra for TokenBag<V> {
+    fn empty() -> Self {
+        Self::new()
+    }
+
+    fn is_covered_by(&self, available: &Self) -> bool {
+        self.counts
+            .iter()
+            .all(|(val, &cnt)| available.count_of(val) >= cnt)
+    }
+
+    fn checked_add_tokens(&self, other: &Self) -> Option<Self> {
+        self.checked_add_bag(other)
+    }
+
+    fn checked_sub_tokens(&self, other: &Self) -> Option<Self> {
+        self.checked_sub_bag(other)
+    }
+
+    fn saturating_add_capped(&self, other: &Self, capacity: Option<usize>) -> (Self, bool) {
+        let mut out = self.clone();
+        let mut overflowed = false;
+        let mut current = out.total_count();
+        if let Some(cap) = capacity
+            && current > cap
+        {
+            overflowed = true;
+            let mut excess = current - cap;
+            let vals: Vec<V> = out.distinct_values().cloned().collect();
+            for v in vals.into_iter().rev() {
+                if excess == 0 {
+                    break;
+                }
+                let drop_n = out.count_of(&v).min(excess);
+                let _ = out.remove(&v, drop_n);
+                excess -= drop_n;
+            }
+            current = cap;
+        }
+        for (val, &cnt) in &other.counts {
+            if cnt == 0 {
+                continue;
+            }
+            match capacity {
+                Some(cap) => {
+                    let room = cap.saturating_sub(current);
+                    let take = cnt.min(room);
+                    if take < cnt {
+                        overflowed = true;
+                    }
+                    if take > 0 {
+                        out.insert(val.clone(), take);
+                        current = current.saturating_add(take);
+                    }
+                }
+                None => {
+                    if out.count_of(val).checked_add(cnt).is_none() {
+                        overflowed = true;
+                    }
+                    out.insert(val.clone(), cnt);
+                    current = current.saturating_add(cnt);
+                }
+            }
+        }
+        (out, overflowed)
     }
 }
