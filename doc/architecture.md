@@ -1,69 +1,52 @@
 # UniPN Architecture
 
-UniPN is designed as a **pure intermediate-layer Petri-net library** rather than a collection of tool-specific net implementations. Downstream systems (compilers, requirement verifiers, MIR extractors, external tool bridges) own their domain semantics and lower into UniPN's single profile-tagged model.
+UniPN (`v0.5.0`) is a **pure schema-generic intermediate-layer Petri-net library** rather than a collection of tool-specific net implementations or hardcoded domain enums. Downstream systems (priority time Petri-net verifiers, labeled concurrency bug detectors, compilers, external tool bridges) define their own place/transition classifications, timing representations, priorities, guards, and updaters via `NetSchema`, and run UniPN's shared structural, algebraic, temporal, and timed analysis engines directly on their own schema.
 
-## Why No Specific Frontends?
+## Why `NetSchema` Associated Types Instead of Feature-Gated Fields or Domain Enums?
 
-Maintaining separate P/T, CVN, HLN, PTPN, TPN, and labeled net types duplicates graph construction, firing rules, analysis adapters, and conversion matrices. Collapsing them into one core (`Net<UniversalPlace, UniversalTransition, UniversalArc>`) plus orthogonal profile bits achieves:
-
-- **Zero duplicated graph or logic engines**: invariants, POR, CTL/fair-LTL, stuttering refinement, and DBM state-class exploration operate on one structure.
-- **Explicit interoperability**: every external tool format maps onto a subset of `UnipnProfile`, and every unsupported feature is recorded in `DegradationReport`.
-- **Minimal footprint**: `serde` is the only runtime dependency.
+1. **Zero-cost optional dimensions**: Every node/arc attribute is an associated type on `NetSchema` defaulting to `()`. Under monomorphization, `Place<PtSchema>` and `Transition<PtSchema>` carry zero extra bytes for unused attributes, and multiple distinct schemas coexist cleanly in the same binary without feature unification conflicts.
+2. **True extensibility**: There are no closed enums like `ControlSub` or `PlaceClass`, and no hardcoded domain traits like `TransitionRole` or `BugKind`. Callers bring arbitrary multi-variant enums, structs, priority orders, timing specs, guard predicates, and state updaters.
+3. **Minimal footprint**: `serde` is the only default runtime dependency.
 
 ## Four-Layer Architecture
 
 ```mermaid
 flowchart TD
-    L0["Layer 0: net (Generic Structural Core)<br/>Net, Place, Transition, Arc (6 ArcDir), Marking&lt;T&gt;, TokenBag&lt;V&gt;, PlaceTokens, State&lt;E,T&gt;, IncidenceMatrix"]
-    L1["Layer 1: universal (Higher-Order & Symbolic IR)<br/>UniversalModel, UnipnProfile (10 flags), TokenInit, Expr (Lit/Ref/Param), ParamInterval, InputArcTerm/TokenOutputTerm, ParamSpec"]
-    L2["Layer 2: Projections, Codecs & Backends<br/>instantiate / forget_parametric / forget_* / to_timed_skeleton + DegradationReport<br/>ExternalCodec (PNML, Tina, LoLA, Romeo, TAPAAL, ORIS, JsonCodec v2) + PnBackend + IdMap"]
-    L3["Layer 3: analysis & Execution Engines<br/>TransitionSystem / explore_ts, HigherOrderNetView, por, invariants, temporal (CTL/LTL), refinement, obligations, tpn (DBM SCG)"]
+    L0["Layer 0: net (Schema-Generic Structural Core)<br/>NetSchema, define_net_schema!, Net&lt;S&gt;, Place&lt;S&gt;, Transition&lt;S&gt;, Arc&lt;S&gt;, Interval&lt;T&gt;<br/>PlaceCapacity, TransitionPriority, TransitionTiming, GuardPredicate, StateUpdater<br/>StatefulNet, PriorityView, Marking&lt;T&gt;, TokenBag&lt;V&gt;, IncidenceMatrix"]
+    L1["Layer 1: universal (Interchangeable IR Schema)<br/>UniversalSchema&lt;PL,TL,PE,TE,AE&gt;, UniversalModel, UnipnProfile, TokenInit<br/>Expr, BoolExpr, VarUpdate, ParamInterval, InputArcTerm/TokenOutputTerm, ParamSpec"]
+    L2["Layer 2: Projections, Codecs &amp; Backends<br/>lift_from / instantiate / forget_* / to_timed_skeleton + DegradationReport<br/>ExternalCodec (PNML, Tina, LoLA, Romeo, TAPAAL, ORIS, JsonCodec v3) + PnBackend + IdMap"]
+    L3["Layer 3: analysis &amp; Execution Engines<br/>TransitionSystem / explore_ts, HigherOrderNetView, por, invariants, structural<br/>labels, temporal (CTL/LTL), refinement, obligations (ObligationSpec), tpn (DBM SCG)"]
 
     L0 --> L1
     L1 --> L2
     L1 --> L3
+    L0 --> L3
     L2 --> L3
 ```
 
 ### Layer 0 — `src/net/`
 
-Fixed graph skeleton and algebraic substrate:
-- `Place<PK>`, `Transition<TK>`, `Arc<AK>` with contiguous `PlaceId` / `TransitionId`.
+Schema-generic graph core and mathematical capability layer:
+- **`schema.rs`**: `NetSchema` (13 associated types: `Token`, `PlaceLabel`, `Capacity`, `PlaceExt`, `TransitionLabel`, `Priority`, `Timing`, `Guard`, `Update`, `TransitionExt`, `ArcTiming`, `ArcInscription`, `ArcExt`), built-in markers (`PtSchema`, `LabeledSchema`, `PriorityTimedSchema`, `GuardedSchema`), and `define_net_schema!`.
+- **Manual derives & serde bounds**: `Place<S>`, `Transition<S>`, `Arc<S>`, `Net<S>`, and `NetBuilder<S, E>` place bounds strictly on associated types, so schema marker structs need zero derives and non-`Default` labels deserialize cleanly.
+- **`time.rs`**: generic `UpperBound<T = u64>`, `Interval<T = u64>`, and `IntervalError` working over any `Ord` type.
+- **`capabilities.rs`**: `CapacityPolicy::{Reject, Clamp}`, `BoundedCapacity`, `PlaceCapacity`, `TransitionPriority`, `TransitionTiming<Time>`, `GuardVerdict`, `GuardPredicate<Ctx>` (+ `FnGuard`), and `StateUpdater<Ctx>` (+ `FnUpdater`), with ZST `()` no-op defaults.
 - **Six `ArcDir` variants**: `Input`, `Output`, `Read`, `Inhibitor`, `Reset`, and `Broadcast { to }`.
-- **Generic token algebra**: `PlaceTokens`, canonical `TokenBag<V: Ord>` (serialized as sorted `(V, usize)` pairs), `Marking<T = usize>`, `State<E = (), T = usize>`, derived `Incidence` / `IncidenceMatrix`, structural firing primitives (`firing.rs`), and role/label traits (`roles.rs`, `labels.rs`).
+- **`firing.rs`**: shared two-phase atomic firing (`fire_discrete_observed`), blanket `Semantics<State = Marking>` / `ObservableTransitionSystem<Event = CapacityClampEvent>` for `Net<S: NetSchema<Token = usize>>`, `StatefulNet<'a, S, E>` for extra-state guards/updaters, and `PriorityView<'a, S>` for static priority preemption over any `Net<S>`.
+- **`labels.rs`**: `Labeled` and `NodeLabel` traits for canonical node labeling without imposing domain semantics.
 
 ### Layer 1 — `src/universal/` (Profile Product Lattice)
 
-```mermaid
-flowchart LR
-    PT["Pt"]
-    EXT["ExtendedArcs"]
-    LAB["Labeled"]
-    PRIO["Priority"]
-    TIME["Time / ArcTime"]
-    STOCH["Stochastic"]
-    COLOR["Color"]
-    DATA["Data"]
-    MODEL["UniversalModel"]
+`UniversalSchema<PL, TL, PE, TE, AE>` is one built-in instantiation of `NetSchema` used by UniPN's external codecs, JSON envelope (`unipn-model/3`), degradation ledger, and higher-order / joint timed execution engines:
 
-    PT --> MODEL
-    EXT --> MODEL
-    LAB --> MODEL
-    PRIO --> MODEL
-    TIME --> MODEL
-    STOCH --> MODEL
-    COLOR --> MODEL
-    DATA --> MODEL
-```
-
-- **Discrete LPN subset**: `Pt`, `ExtendedArcs`, `Labeled`, `Priority` (`CapacityPolicy::{Reject, Clamp}`, `PriorityView`). `UniversalPlace<PL = String>`, `UniversalTransition<TL = String>`, `UniversalNet<PL, TL>`, and `UniversalModel<PL, TL>` parameterize node labels via [`NodeLabel`] so downstream tools can embed strongly-typed domain metadata directly in the net while erasing to `UniversalModel<String, String>` (`erase_labels()`) for external codecs.
-- **Timed & Stochastic subset (GTSPN)**: `Interval` / `UpperBound`, `ClockPolicy::{EnablingMemory, AgeMemory, Resampling}`, `TimingSpec`, `ArcTiming`, and `Distribution` (every valid distribution induces a canonical `support_enclosure() -> (Interval, ApproximationKind)`).
-- **Color, Data & Parametric subset (CPN / HLPN / Parametric)**: `ColorSort`, `DataVal` (incl. `Unit`), `TokenInit::{Count, Bag, Symbolic}`, `Expr` (incl. `Param`), `BoolExpr`, `VarUpdate`, `InputArcTerm` / `TokenOutputTerm`, `ParamSpec`, `ParamInterval`, `ArcDataSpec`, `TransitionDataSpec`, and `DataStoreSpec`.
-- **Zero split state**: ordinary token counts, typed/numeric token bags, and symbolic initial counts all live inside `UniversalModel::initial: Marking<TokenInit>`.
+- **Discrete LPN subset**: `Pt`, `ExtendedArcs`, `Labeled`, `Priority` (`BoundedCapacity`, `i32` priority). Custom `<PL, TL, PE, TE, AE>` payloads pass through directly and erase to `<String, String>` via `erase_labels()` or transform via `map_labels()` / `into_mapped_labels()`.
+- **Timed & Stochastic subset (GTSPN)**: `Interval<u64>`, `ClockPolicy::{EnablingMemory, AgeMemory, Resampling}`, `TimingSpec`, `ArcTiming`, and `Distribution` (every valid distribution induces a canonical `support_enclosure() -> (Interval, ApproximationKind)`).
+- **Color, Data & Parametric subset**: `ColorSort`, `DataVal`, `TokenInit::{Count, Bag, Symbolic}`, `Expr`, `BoolExpr`, `VarUpdate`, `InputArcTerm` / `TokenOutputTerm`, `ParamSpec`, `ParamInterval`, `ArcDataSpec`, `TransitionDataSpec`, and `DataStoreSpec`.
+- **`UniversalModel::lift_from<S: NetSchema>(...)`**: lifts any custom `Net<S>` into `UniversalModel<String, String>` so custom schemas can reuse UniPN's codecs.
 
 ### Layer 2 — Forgetful Functors, Soundness Matrix, Codecs, and Backends
 
-Cross-profile conversions never drop semantics silently. Every projection appends entries to `DegradationReport`, folded using the `ApproximationKind` lattice (`Exact < Extension < {OverApprox, UnderApprox} < Incomplete`).
+Every lossy projection appends entries to `DegradationReport`, folded using the `ApproximationKind` lattice (`Exact < Extension < {OverApprox, UnderApprox} < Incomplete`).
 
 | Projection / Export | Approximation | Safety (Deadlock / Bounds) | Liveness / Refinement |
 | :--- | :--- | :--- | :--- |
@@ -74,28 +57,17 @@ Cross-profile conversions never drop semantics silently. Every projection append
 | `forget_data` / `forget_color` | `OverApprox` | Sound | `Unknown` |
 | `forget_parametric` / invalid distribution / unsupported arc | `Incomplete` | `Unknown` | `Unknown` |
 
-External tool interoperability lives behind two traits and versioned envelopes:
-- **`ExternalCodec`**: zero-dependency bidirectional codecs (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`) plus optional lossless **`JsonCodec`** (`unipn-model/2`, feature `json`) returning `(model_or_text, IdMap, DegradationReport)`.
-- **Validation & report envelopes**: `UniversalModel::validate()` / `validate_all()` enforce ID alignment, marking length, arc endpoints/weights, timing specs, parametric intervals, color sorts, data domains, and parameter specs. `UnipnReportEnvelope<T>` (`unipn-report/1`) wraps serializable analysis payloads while keeping domain-specific formats (such as SARIF 2.1.0) in downstream callers.
-- **`PnBackend`**: uniform verification contract (`BuiltinLpnBackend` and `BuiltinHigherOrderBackend` included) returning `BackendVerdict`, `BackendTraceStep` witness steps, and `DegradationReport`. Callers resolve witness IDs through `IdMap` back to their own source spans.
+External tool interoperability lives behind `ExternalCodec` (`PnmlCodec`, `TinaCodec`, `LolaCodec`, `RomeoCodec`, `TapaalCodec`, `OrisCodec`, plus optional lossless `JsonCodec` at `unipn-model/3`) and `PnBackend` (`BuiltinLpnBackend`, `BuiltinHigherOrderBackend`). Because UniPN carries no hardcoded terminal-place role, default `verify` treats any blocked state as a deadlock; callers with designated terminal places pass a predicate via `verify_with_deadlock`.
 
-### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs` (Net-Agnostic Engines & Pluggable Traits)
+### Layer 3 — `src/analysis/` & `src/universal/exec_hlpn.rs`
 
-- **Multi-formalism generic contracts**:
-  - `CountMarkingView` / `CountMarkingMut` / `TokenStore<T>` / `TokenAlgebra` decouple deadlock checks (`is_deadlock_view`) and semiflow evaluation (`weighted_sum_view`, `weighted_sum_symbolic`) from concrete `Vec<usize>` markings across P/T, DPN, CPN, TPN, and Parametric nets.
-  - `StepObserver<E>` & `ObservableTransitionSystem` emit zero-overhead typed step diagnostics (`CapacityClampEvent`, `StepDiagnostic`) across `UniversalNet`, `HigherOrderNetView`, `StateClassSpace`, and `TimedHigherOrderSpace`.
-  - `UniversalModel::recommended_execution_mode()` and `explore_lpn_with` / `explore_higher_order_with` / `state_class_graph_with` / `timed_higher_order_graph_with` unify pluggable `StateExplorer` dispatch across discrete, higher-order, and dense-time formalisms.
-  - `ExternalCodec::export_labeled`, `JsonCodec::{export_typed, import_typed}`, and `PnBackend::verify_labeled` thread generic `<PL: NodeLabel, TL: NodeLabel>` end-to-end (with extended `QuerySpec` variants for timed, stochastic, and parametric solvers).
-  - `StateGraph` / `BidirStateGraph` (including `truncated_states()`, `compute_sccs_in`, `StopCondition`, `BoundAction`, `WeightedAction`, `TimedAction`).
-  - `IndependenceRelation<S, A>` (`StructuralArcIndependence`, `DataVarIndependence`, `PriorityIndependence`, `UnionIndependence`), `AmpleSelector`, and `PorExplorer` (`Safety` / `Liveness` / `Branching` C4).
-  - `NetReducer` / `ModelReducer` / `ReductionRule` (`ReductionPipeline`, `DuplicateSilentTransitionRule`) with explicit profile soundness gating.
-  - `AtomEvaluator` (batch `eval_state_set`), `ActionAtomEvaluator` (full `&G::Action`), `FairnessExpr` compound fairness, `CtlChecker`, `LtlChecker` (`check_ltl_steps`), and `PastLtlChecker` (`BuiltinPastLtlChecker`).
-  - `LinearSolver` (`check_state_equation_reachability`) and profile-aware `StructuralProver` (`PInvariantProver`).
-
-- **`TransitionSystem` / `explore_ts` / `explore` / `por`**: action-generic BFS/DFS reachability (supporting plain `TransitionId` and binding-carrying `FiredMode`) and Ample-set partial-order reduction (`C0`–`C3`).
-- **`HigherOrderNetView` / `BuiltinHigherOrderBackend`**: executes P/T, DPN, and bounded numeric/colored-token CPN models natively with backtracking binding enumeration, `Broadcast` bag transfer, domain overflow policies, and exact `DegradationReport` tracking.
-- **`invariants`**: exact `i128` Farkas elimination for minimal-support P-/T-semiflows and generic `Marking<T>` status checks.
-- **`temporal`**: CTL fixpoint checking, GBA-based fair-LTL checking, non-vacuity checks, and counterexample explanations.
-- **`refinement`**: stuttering simulation checking with deadlock and lock-divergence guards.
-- **`obligations`**: abstract `ObligationStateView` contract decoupling temporal bug checks (`BugKind`) from any specific state representation.
-- **`tpn`** (feature `timed`): shared canonical DBM `FiringDomain<K>` backing both classical Merlin-Farber `StateClass` (`to_timed_skeleton`) and generic `TimedStateClass<S, K>` / `TimedHigherOrderSpace` (`HigherOrderStateClass` with binding-level `FiredMode` clocks for joint `Time + Data/Color` exploration, also invoked natively by `BuiltinHigherOrderBackend`).
+Analysis engines consume `Net<S>` and capability traits directly—most never require `UniversalModel`:
+- **`graph.rs`**: `TransitionSystem`, `ActionTransition`, `ObservableTransitionSystem`, `StateGraph`, `BidirStateGraph`, `explore_ts`, `explore_ts_with_stop`, `compute_sccs_in`, and `find_deadlocks_in`.
+- **`por.rs`**: `IndependenceRelation`, `StructuralArcIndependence::from_net<S>`, `PriorityIndependence::from_net<S>`, `DataVarIndependence::from_model`, `UnionIndependence`, `IndependenceAmpleSelector`, and `PorExplorer` (`Safety` / `Liveness` / `Branching` C4).
+- **`invariants.rs` & `structural.rs`**: exact `i128` Farkas P-/T-semiflows, `check_net_state_equation_reachability<S, Sol>`, `check_state_equation_reachability`, and `StructuralProver` (`PInvariantProver`).
+- **`labels.rs`**: closure-based `partition_places`, `partition_transitions`, `unfired_labels`, `unfired_labels_in`, `PlaceLabeling`, and `states_where` over any `Net<S>`.
+- **`reduce.rs`**: `NetReducer<S>`, `IdentityReducer`, `ModelReducer`, `ReductionRule`, `ReductionPipeline`, and `DuplicateSilentTransitionRule`.
+- **`temporal/`**: CTL fixpoint checking, GBA-based fair-LTL checking, compound `FairnessExpr`, `PastLtlChecker`, non-vacuity checks, and counterexample explanations.
+- **`refinement.rs`**: stuttering simulation checking with deadlock and `tau_divergences` guards.
+- **`obligations.rs`**: domain-agnostic `ObligationSpec<K, A>`, `FairnessAttribution` (+ `NoFairnessAttribution`), `ObligationReport<K>`, `check_obligations_graph`, and `check_obligations`.
+- **`tpn/`** (feature `timed`): shared canonical DBM `FiringDomain<K>` backing `StateClassSpace<'a, S>` / `state_class_graph<S>` for any `Net<S>` where `S::Timing: TransitionTiming<u64>`, plus `TimedHigherOrderSpace` for joint `Time + Data/Color` exploration over `UniversalModel`.
