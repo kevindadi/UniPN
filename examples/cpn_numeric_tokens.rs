@@ -1,19 +1,12 @@
 //! Colored / Numeric-Token Petri Net (CPN) with binding and arithmetic arcs.
 //!
 //! Profile: `Pt | ExtendedArcs | Labeled | Color | Data`.
-//! Demonstrates:
-//! - `ColorSort::Int` places initialized with `TokenBag<DataVal>` multisets
-//! - `InputArcTerm::bind` on `Input` and `Read` arcs plus arithmetic `TokenOutputTerm`
-//! - `Broadcast` moving computed numeric token bags intact into the terminal place
-//! - Running generic `check_ctl` and `check_ltl` directly on `HigherOrderState` graphs
-//!
 //! Run with: `cargo run --example cpn_numeric_tokens`.
 
 use unipn::{
-    AnalysisConfig, ArcDataSpec, ArcDir, BoolExpr, CmpOp, ColorSort, ControlSub, CtlFormula,
-    DataVal, Expr, HigherOrderConfig, InputArcTerm, LtlFormula, Op, PlaceRoleTag, ProfileFlag,
-    TokenBag, TokenOutputTerm, TransitionDataSpec, UniversalArc, UniversalBuilder, UniversalPlace,
-    UniversalTransition, check_ctl, check_ltl,
+    AnalysisConfig, ArcDataSpec, ArcDir, BoolExpr, CmpOp, ColorSort, CtlFormula, DataVal, Expr,
+    HigherOrderConfig, InputArcTerm, LtlFormula, Op, ProfileFlag, TokenBag, TokenOutputTerm,
+    TransitionDataSpec, UniversalBuilder, check_ctl, check_ltl,
 };
 
 fn main() {
@@ -21,93 +14,85 @@ fn main() {
 
     let p_a = b.add_bag_place(
         "p_a",
-        UniversalPlace::labeled("InputA")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int {
-                domain: Some((0, 10)),
-            }),
+        "InputA".into(),
         TokenBag::from_tokens([DataVal::int(2), DataVal::int(5)]),
     );
+    b.place_mut(p_a).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
     let p_b = b.add_bag_place(
         "p_b",
-        UniversalPlace::labeled("FactorB")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int {
-                domain: Some((0, 10)),
-            }),
+        "FactorB".into(),
         TokenBag::singleton(DataVal::int(3)),
     );
-    let p_sum = b.add_marked_place(
+    b.place_mut(p_b).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let p_sum = b.add_colored_place(
         "p_sum",
-        UniversalPlace::labeled("Sum")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int {
-                domain: Some((0, 20)),
-            }),
+        "Sum",
         0,
+        ColorSort::Int {
+            domain: Some((0, 20)),
+        },
     );
-    let p_done = b.add_marked_place(
-        "p_done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_done = b.add_labeled_place("p_done", "Done", 0);
 
-    let t_add = b.add_transition(
+    let t_add = b.add_data_transition(
         "add",
-        UniversalTransition::labeled("add").with_data(TransitionDataSpec::default().with_guard(
-            BoolExpr::Cmp {
-                op: CmpOp::Gt,
-                lhs: Box::new(Expr::var("x")),
-                rhs: Box::new(Expr::const_int(1)),
-            },
-        )),
+        "add",
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Gt,
+            lhs: Box::new(Expr::var("x")),
+            rhs: Box::new(Expr::const_int(1)),
+        }),
     );
-    b.add_arc(
+    b.add_data_arc(
         p_a,
         t_add,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_b,
         t_add,
         ArcDir::Read,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("y")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_sum,
         t_add,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::single(Expr::BinOp {
                 op: Op::Add,
                 lhs: Box::new(Expr::var("x")),
                 rhs: Box::new(Expr::var("y")),
             })],
             ..Default::default()
-        }),
+        },
     );
 
     let t_flush = b.add_labeled_transition("flush", "flush");
     b.add_broadcast(p_sum, t_flush, p_done);
-    b.add_arc(
+    b.add_data_arc(
         p_sum,
         t_flush,
         ArcDir::Read,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::wildcard(Expr::const_int(1))],
             ..Default::default()
-        }),
+        },
     );
 
     let model = b.build_model();

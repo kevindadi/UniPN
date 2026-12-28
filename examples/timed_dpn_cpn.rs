@@ -1,14 +1,6 @@
 //! Joint dense-time and higher-order (DPN / numeric-token CPN) state-class example.
 //!
 //! Profile: `Pt | ExtendedArcs | Labeled | Time | Color | Data`.
-//! Demonstrates:
-//! - Reasoning over dense-time intervals, data guards/updates, and numeric token
-//!   bags simultaneously via `explore_timed_higher_order` (`TimedStateClass`)
-//! - Exact verification via `BuiltinHigherOrderBackend` without dropping time,
-//!   color, or data
-//! - Contrasting with `forget_timing()` and `to_timed_skeleton()`, both of which
-//!   over-approximate and admit the spurious `bad` state
-//!
 //! Run with: `cargo run --example timed_dpn_cpn`.
 
 use std::collections::BTreeMap;
@@ -16,40 +8,21 @@ use std::collections::BTreeMap;
 use unipn::analysis::tpn::{NewlyEnabled, state_class_graph};
 use unipn::{
     AnalysisConfig, ApproximationKind, ArcDataSpec, ArcDir, BackendVerdict, BoolExpr,
-    BuiltinHigherOrderBackend, CmpOp, ColorSort, ControlSub, DataStoreSpec, DataVal, Expr,
-    HigherOrderConfig, InputArcTerm, Interval, Op, PlaceRoleTag, PnBackend, ProfileFlag, QuerySpec,
-    TimingSpec, TokenBag, TokenOutputTerm, TransitionDataSpec, UniversalArc, UniversalBuilder,
-    UniversalPlace, UniversalTransition, VarUpdate,
+    BuiltinHigherOrderBackend, CmpOp, ColorSort, DataStoreSpec, DataVal, Expr, HigherOrderConfig,
+    InputArcTerm, Interval, Op, PnBackend, ProfileFlag, QuerySpec, TimingSpec, TokenBag,
+    TokenOutputTerm, TransitionDataSpec, UniversalBuilder, VarUpdate,
 };
 
 fn main() {
     let mut b = UniversalBuilder::new();
-    let jobs = b.add_bag_place(
-        "jobs",
-        UniversalPlace::labeled("Jobs")
-            .with_role(PlaceRoleTag::Control(ControlSub::BasicBlock))
-            .with_color_sort(ColorSort::Int {
-                domain: Some((1, 10)),
-            }),
-        TokenBag::from_tokens([DataVal::int(4)]),
-    );
-    let monitor = b.add_marked_place(
-        "monitor",
-        UniversalPlace::labeled("Monitor").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let done = b.add_marked_place(
-        "done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
-    let bad = b.add_marked_place(
-        "bad",
-        UniversalPlace::labeled("Bad").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let jobs = b.add_bag_place("jobs", "Jobs".into(), TokenBag::from_tokens([DataVal::int(4)]));
+    b.place_mut(jobs).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((1, 10)),
+    });
+    let monitor = b.add_labeled_place("monitor", "Monitor", 1);
+    let done = b.add_labeled_place("done", "Done", 0);
+    let bad = b.add_labeled_place("bad", "Bad", 0);
 
-    // Fast job handler binds numeric token `x`, updates `total += x`, and runs in [1, 2].
     let mut add_total = VarUpdate::new();
     add_total.insert(
         "total".into(),
@@ -59,47 +32,49 @@ fn main() {
             rhs: Box::new(Expr::var("x")),
         },
     );
-    let t_process = b.add_transition(
+    let t_process = b.add_timed_transition(
         "process",
-        UniversalTransition::labeled("process")
-            .with_timing(TimingSpec::interval(Interval::closed(1, 2)))
-            .with_data(TransitionDataSpec::default().with_update(add_total)),
+        "process",
+        TimingSpec::interval(Interval::closed(1, 2)),
     );
-    b.add_arc(
+    b.set_transition_data(t_process, TransitionDataSpec::default().with_update(add_total));
+    b.add_data_arc(
         jobs,
         t_process,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::bind("x")],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         done,
         t_process,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::single(Expr::BinOp {
                 op: Op::Mul,
                 lhs: Box::new(Expr::var("x")),
                 rhs: Box::new(Expr::const_int(2)),
             })],
             ..Default::default()
-        }),
+        },
     );
 
-    // Watchdog fires in [5, 6] only if `total < 4`; joint Time + Data proves it unreachable.
-    let t_timeout = b.add_transition(
+    let t_timeout = b.add_timed_transition(
         "timeout",
-        UniversalTransition::labeled("timeout")
-            .with_timing(TimingSpec::interval(Interval::closed(5, 6)))
-            .with_data(TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
-                op: CmpOp::Lt,
-                lhs: Box::new(Expr::var("total")),
-                rhs: Box::new(Expr::const_int(4)),
-            })),
+        "timeout",
+        TimingSpec::interval(Interval::closed(5, 6)),
+    );
+    b.set_transition_data(
+        t_timeout,
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Lt,
+            lhs: Box::new(Expr::var("total")),
+            rhs: Box::new(Expr::const_int(4)),
+        }),
     );
     b.add_input(monitor, t_timeout, 1);
     b.add_output(t_timeout, bad, 1);
@@ -144,7 +119,6 @@ fn main() {
     assert_eq!(reach_bad.verdict, BackendVerdict::Violated);
     assert!(reach_bad.degradations.is_exact());
 
-    // Dropping either axis yields OverApprox and spuriously reaches `bad`.
     let (untimed, time_deg) = model.forget_timing();
     assert_eq!(time_deg.overall_kind(), ApproximationKind::OverApprox);
     let untimed_g = untimed

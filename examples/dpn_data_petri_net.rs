@@ -1,34 +1,18 @@
 //! Data Petri Net (DPN) with bounded variables, guards, and updates.
 //!
 //! Profile: `Pt | Labeled | Data`.
-//! Demonstrates:
-//! - Declaring `DataStoreSpec` initial bindings and integer `[lo, hi]` domains
-//! - Attaching structured `BoolExpr` guards and simultaneous `VarUpdate`s
-//! - Executing natively with `HigherOrderNetView` / `BuiltinHigherOrderBackend`
-//! - Catching a guard-induced deadlock with an exact firing witness
-//! - Contrasting exact DPN checking with `forget_data()` (`OverApprox`)
-//!
 //! Run with: `cargo run --example dpn_data_petri_net`.
 
 use unipn::{
     AnalysisConfig, ApproximationKind, BackendVerdict, BoolExpr, BuiltinHigherOrderBackend, CmpOp,
-    ControlSub, DataStoreSpec, DataVal, DomainOverflowPolicy, Expr, HigherOrderConfig, Op,
-    PlaceRoleTag, PnBackend, ProfileFlag, QuerySpec, TransitionDataSpec, UniversalBuilder,
-    UniversalPlace, UniversalTransition, VarUpdate,
+    DataStoreSpec, DataVal, DomainOverflowPolicy, Expr, HigherOrderConfig, Op, ProfileFlag,
+    QuerySpec, TransitionDataSpec, UniversalBuilder, VarUpdate,
 };
 
 fn main() {
     let mut b = UniversalBuilder::new();
-    let active = b.add_marked_place(
-        "active",
-        UniversalPlace::labeled("Active").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        1,
-    );
-    let done = b.add_marked_place(
-        "done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let active = b.add_labeled_place("active", "Active", 1);
+    let done = b.add_labeled_place("done", "Done", 0);
 
     let mut inc_upd = VarUpdate::new();
     inc_upd.insert(
@@ -40,27 +24,25 @@ fn main() {
         },
     );
 
-    let t_inc = b.add_transition(
+    let t_inc = b.add_data_transition(
         "inc",
-        UniversalTransition::labeled("inc").with_data(
-            TransitionDataSpec::default()
-                .with_guard(BoolExpr::Cmp {
-                    op: CmpOp::Lt,
-                    lhs: Box::new(Expr::var("count")),
-                    rhs: Box::new(Expr::const_int(3)),
-                })
-                .with_update(inc_upd),
-        ),
-    );
-    let t_finish = b.add_transition(
-        "finish",
-        UniversalTransition::labeled("finish").with_data(TransitionDataSpec::default().with_guard(
-            BoolExpr::Cmp {
-                op: CmpOp::Eq,
+        "inc",
+        TransitionDataSpec::default()
+            .with_guard(BoolExpr::Cmp {
+                op: CmpOp::Lt,
                 lhs: Box::new(Expr::var("count")),
                 rhs: Box::new(Expr::const_int(3)),
-            },
-        )),
+            })
+            .with_update(inc_upd),
+    );
+    let t_finish = b.add_data_transition(
+        "finish",
+        "finish",
+        TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(Expr::var("count")),
+            rhs: Box::new(Expr::const_int(3)),
+        }),
     );
 
     b.add_input(active, t_inc, 1);
@@ -86,20 +68,22 @@ fn main() {
     assert_eq!(graph.state_count(), 5);
 
     let backend = BuiltinHigherOrderBackend::new(AnalysisConfig::default(), ho_cfg);
-    let ok_res = backend.verify(&model, &QuerySpec::DeadlockFreedom);
+    let is_stuck = |s: &unipn::HigherOrderState| s.marking[done].total_count() == 0;
+    let ok_res = backend.verify_with_deadlock(&model, &QuerySpec::DeadlockFreedom, is_stuck);
     assert_eq!(ok_res.verdict, BackendVerdict::Satisfied);
     assert!(ok_res.degradations.is_exact());
 
     // Requiring `count == 4` creates a guard-induced deadlock after 3 increments.
     let mut blocked_model = model.clone();
-    blocked_model.net.transitions[t_finish.index()].kind.data = Some(
+    blocked_model.net.transitions[t_finish.index()].set_data_spec(
         TransitionDataSpec::default().with_guard(BoolExpr::Cmp {
             op: CmpOp::Eq,
             lhs: Box::new(Expr::var("count")),
             rhs: Box::new(Expr::const_int(4)),
         }),
     );
-    let dl_res = backend.verify(&blocked_model, &QuerySpec::DeadlockFreedom);
+    let dl_res =
+        backend.verify_with_deadlock(&blocked_model, &QuerySpec::DeadlockFreedom, is_stuck);
     assert_eq!(dl_res.verdict, BackendVerdict::Violated);
     assert_eq!(dl_res.witness.len(), 3);
     assert!(dl_res.degradations.is_exact());

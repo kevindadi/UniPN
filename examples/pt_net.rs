@@ -1,11 +1,5 @@
 //! Ordinary Place/Transition (P/T) mutual-exclusion net (`ProfileFlag::Pt`).
 //!
-//! Demonstrates:
-//! - Building a bare P/T net with no extra profile annotations
-//! - Computing Farkas P- and T-semiflows and checking behavioral invariance
-//! - Reachability exploration and `BuiltinLpnBackend` deadlock checking
-//! - Exact exports to LoLA and PNML formats
-//!
 //! Run with: `cargo run --example pt_net` (also works with `--no-default-features`).
 
 use unipn::analysis::invariants::{
@@ -13,24 +7,23 @@ use unipn::analysis::invariants::{
 };
 use unipn::{
     AnalysisConfig, ApproximationKind, BuiltinLpnBackend, ExternalCodec, LolaCodec, PnBackend,
-    PnmlCodec, ProfileFlag, QuerySpec, UnipnProfile, UniversalBuilder, UniversalPlace,
-    UniversalTransition,
+    PnmlCodec, ProfileFlag, QuerySpec, UnipnProfile, UniversalBuilder,
 };
 
 fn main() {
     let mut b = UniversalBuilder::new();
 
-    // Bare places/transitions (empty labels, generic roles) infer strictly `Pt`.
-    let idle_a = b.add_marked_place("idle_a", UniversalPlace::default(), 1);
-    let cs_a = b.add_marked_place("cs_a", UniversalPlace::default(), 0);
-    let idle_b = b.add_marked_place("idle_b", UniversalPlace::default(), 1);
-    let cs_b = b.add_marked_place("cs_b", UniversalPlace::default(), 0);
-    let mutex = b.add_marked_place("mutex", UniversalPlace::default(), 1);
+    // Bare places/transitions (empty labels) infer strictly `Pt`.
+    let idle_a = b.add_labeled_place("idle_a", "", 1);
+    let cs_a = b.add_labeled_place("cs_a", "", 0);
+    let idle_b = b.add_labeled_place("idle_b", "", 1);
+    let cs_b = b.add_labeled_place("cs_b", "", 0);
+    let mutex = b.add_labeled_place("mutex", "", 1);
 
-    let enter_a = b.add_transition("enter_a", UniversalTransition::default());
-    let exit_a = b.add_transition("exit_a", UniversalTransition::default());
-    let enter_b = b.add_transition("enter_b", UniversalTransition::default());
-    let exit_b = b.add_transition("exit_b", UniversalTransition::default());
+    let enter_a = b.add_labeled_transition("enter_a", "");
+    let exit_a = b.add_labeled_transition("exit_a", "");
+    let enter_b = b.add_labeled_transition("enter_b", "");
+    let exit_b = b.add_labeled_transition("exit_b", "");
 
     b.add_input(idle_a, enter_a, 1);
     b.add_input(mutex, enter_a, 1);
@@ -56,8 +49,8 @@ fn main() {
         .expect("P/T net has concrete count marking");
     let p_flows = p_semiflows(&model.net, FarkasLimits::default()).expect("P-semiflows");
     let t_flows = t_semiflows(&model.net, FarkasLimits::default()).expect("T-semiflows");
-    assert_eq!(p_flows.len(), 3); // idle_a+cs_a=1, idle_b+cs_b=1, mutex+cs_a+cs_b=1
-    assert_eq!(t_flows.len(), 2); // enter_a+exit_a, enter_b+exit_b
+    assert_eq!(p_flows.len(), 3);
+    assert_eq!(t_flows.len(), 2);
     for flow in &p_flows {
         assert_eq!(
             p_invariant_status(&model.net, flow, &m0),

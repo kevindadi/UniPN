@@ -1,38 +1,21 @@
 //! Parametric Petri Net with symbolic markings, capacities, weights, and intervals.
 //!
 //! Profile: `Pt | Labeled | Time | Parametric`.
-//! Demonstrates:
-//! - Declaring `ParamSpec` domains, defaults, constraints, and `symbolic_capacities`
-//! - Using `TokenInit::Symbolic` (`add_symbolic_place`), `ParamInterval`, and
-//!   parametric arc multiplicities
-//! - Refusing uninstantiated verification (`BackendVerdict::Unknown`, `Incomplete`)
-//! - Rejecting invalid valuations (`InstantiationError::ConstraintViolated`)
-//! - Instantiating into a concrete model verified by LPN, higher-order, and DBM SCG
-//!
 //! Run with: `cargo run --example parametric_net`.
 
 use std::collections::BTreeMap;
 
 use unipn::{
     AnalysisConfig, ApproximationKind, ArcDataSpec, ArcDir, BackendVerdict, BoolExpr,
-    BuiltinLpnBackend, CmpOp, ColorSort, ControlSub, DataVal, Expr, HigherOrderConfig,
-    InputArcTerm, InstantiationError, Interval, ParamInterval, ParamSpec, PlaceRoleTag, PnBackend,
-    ProfileFlag, QuerySpec, SymEndpoint, TimingSpec, TokenInit, TokenOutputTerm, UniversalArc,
-    UniversalBuilder, UniversalPlace,
+    BuiltinLpnBackend, CmpOp, ColorSort, DataVal, Expr, HigherOrderConfig, InputArcTerm,
+    InstantiationError, Interval, ParamInterval, ParamSpec, PnBackend, ProfileFlag, QuerySpec,
+    SymEndpoint, TimingSpec, TokenInit, TokenOutputTerm, UniversalBuilder,
 };
 
 fn main() {
     let mut b = UniversalBuilder::new();
-    let p_start = b.add_symbolic_place(
-        "start",
-        UniversalPlace::labeled("Start").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        Expr::param("N"),
-    );
-    let p_done = b.add_marked_place(
-        "done",
-        UniversalPlace::labeled("Done").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        0,
-    );
+    let p_start = b.add_symbolic_place("start", "Start".into(), Expr::param("N"));
+    let p_done = b.add_labeled_place("done", "Done", 0);
 
     let t_batch = b.add_timed_transition(
         "batch",
@@ -43,25 +26,25 @@ fn main() {
             upper: Some((SymEndpoint::Expr(Expr::param("hi")), false)),
         }),
     );
-    b.add_arc(
+    b.add_data_arc(
         p_start,
         t_batch,
         ArcDir::Input,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             input_patterns: vec![InputArcTerm::wildcard(Expr::param("k"))],
             ..Default::default()
-        }),
+        },
     );
-    b.add_arc(
+    b.add_data_arc(
         p_done,
         t_batch,
         ArcDir::Output,
         1,
-        UniversalArc::default().with_data(ArcDataSpec {
+        ArcDataSpec {
             output_terms: vec![TokenOutputTerm::unit_multiplicity(Expr::param("k"))],
             ..Default::default()
-        }),
+        },
     );
 
     let mut params = ParamSpec::new();
@@ -119,7 +102,6 @@ fn main() {
     assert!(model.profiles.contains(ProfileFlag::Parametric));
     assert!(model.initial_count_marking().is_none());
 
-    // Uninstantiated verification safely returns Unknown / Incomplete.
     let uninst = BuiltinLpnBackend::default().verify(&model, &QuerySpec::DeadlockFreedom);
     assert_eq!(uninst.verdict, BackendVerdict::Unknown);
     assert_eq!(
@@ -127,7 +109,6 @@ fn main() {
         ApproximationKind::Incomplete
     );
 
-    // Invalid valuation (lo=5 > hi=2) is rejected.
     let bad = BTreeMap::from([
         ("N".into(), DataVal::int(4)),
         ("k".into(), DataVal::int(2)),
@@ -139,7 +120,6 @@ fn main() {
         Err(InstantiationError::ConstraintViolated { index: 0 })
     ));
 
-    // Valid valuation yields a concrete model runnable across all engines.
     let good = BTreeMap::from([
         ("N".into(), DataVal::int(4)),
         ("k".into(), DataVal::int(2)),

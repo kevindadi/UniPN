@@ -1,41 +1,26 @@
-//! Multi-profile lossless JSON interchange (`unipn-model/2`) and external codecs.
-//!
-//! Demonstrates:
-//! - Combining `Labeled`, `ExtendedArcs`, `Time`, `Color`, `Data`, and `Parametric`
-//!   in one `UniversalModel`
-//! - Lossless round-tripping via `JsonCodec` (`unipn-model/2`)
-//! - Wrapping analysis payloads in `UnipnReportEnvelope` (`unipn-report/1`)
-//! - Exporting to all 6 external tool codecs and printing each `DegradationReport`
+//! Multi-profile lossless JSON interchange (`unipn-model/3`) and external codecs.
 //!
 //! Run with: `cargo run --features json --example interchange_json_and_codecs`.
 
 use unipn::{
-    BuiltinLpnBackend, ColorSort, ControlSub, DataStoreSpec, DataVal, Expr, ExternalCodec,
-    Interval, JsonCodec, LolaCodec, OrisCodec, ParamInterval, ParamSpec, PlaceRoleTag, PnBackend,
-    PnmlCodec, QuerySpec, RomeoCodec, SymEndpoint, TapaalCodec, TinaCodec, TimingSpec, TokenBag,
-    UNIPN_MODEL_SCHEMA, UNIPN_REPORT_SCHEMA, UnipnReportEnvelope, UniversalBuilder,
-    UniversalPlace,
+    BuiltinLpnBackend, ColorSort, DataStoreSpec, DataVal, Expr, ExternalCodec, Interval, JsonCodec,
+    LolaCodec, OrisCodec, ParamInterval, ParamSpec, PnBackend, PnmlCodec, QuerySpec, RomeoCodec,
+    SymEndpoint, TapaalCodec, TinaCodec, TimingSpec, TokenBag, UNIPN_MODEL_SCHEMA,
+    UNIPN_REPORT_SCHEMA, UnipnReportEnvelope, UniversalBuilder,
 };
 
 fn main() {
     let mut b = UniversalBuilder::new();
-    let p_count = b.add_marked_place(
-        "p_count",
-        UniversalPlace::labeled("Count").with_role(PlaceRoleTag::Control(ControlSub::BasicBlock)),
-        2,
-    );
+    let p_count = b.add_labeled_place("p_count", "Count", 2);
     let p_bag = b.add_bag_place(
         "p_bag",
-        UniversalPlace::labeled("Bag").with_color_sort(ColorSort::Int {
-            domain: Some((0, 10)),
-        }),
+        "Bag".into(),
         TokenBag::from_tokens([DataVal::int(3), DataVal::int(7)]),
     );
-    let p_sym = b.add_symbolic_place(
-        "p_sym",
-        UniversalPlace::labeled("Sym").with_role(PlaceRoleTag::Control(ControlSub::FunctionEnd)),
-        Expr::param("N"),
-    );
+    b.place_mut(p_bag).unwrap().ext.color_sort = Some(ColorSort::Int {
+        domain: Some((0, 10)),
+    });
+    let p_sym = b.add_symbolic_place("p_sym", "Sym".into(), Expr::param("N"));
 
     let t = b.add_timed_transition(
         "step",
@@ -71,7 +56,7 @@ fn main() {
     let model = b.build_model().with_data_store(store).with_param_spec(params);
     assert_eq!(model.validate(), Ok(()));
 
-    // Lossless JSON envelope (`unipn-model/2`).
+    // Lossless JSON envelope (`unipn-model/3`).
     let (json, _, exp_deg) = JsonCodec.export(&model).expect("JSON export");
     assert!(exp_deg.is_exact());
     assert!(json.contains(UNIPN_MODEL_SCHEMA));

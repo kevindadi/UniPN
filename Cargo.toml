@@ -1,8 +1,8 @@
 [package]
 name = "unipn"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
-description = "A pure intermediate-layer Petri-net library with composable profiles, explicit degradations, codecs, and net-agnostic analyses"
+description = "A pure schema-generic intermediate-layer Petri-net library with capability traits, codecs, explicit degradations, and net-agnostic analyses"
 license = "MIT"
 repository = "https://github.com/kevindadi/UniPN"
 
@@ -10,7 +10,7 @@ repository = "https://github.com/kevindadi/UniPN"
 default = ["timed"]
 # Dense-time DBM state-class reachability (`analysis::tpn`).
 timed = []
-# Versioned `unipn-model/2` JSON codec (`universal::formats::JsonCodec`).
+# Versioned `unipn-model/3` JSON codec (`universal::formats::JsonCodec`).
 json = ["dep:serde_json"]
 
 [package.metadata.docs.rs]
@@ -35,3 +35,7 @@ required-features = ["timed"]
 [[example]]
 name = "interchange_json_and_codecs"
 required-features = ["json"]
+
+[[example]]
+name = "custom_ptpn_schema"
+required-features = ["timed"]
