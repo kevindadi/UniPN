@@ -237,14 +237,16 @@ fn eval_non_neg_usize(expr: &Expr, params: &BTreeMap<String, Val>) -> Result<usi
     }
 }
 
-impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
+impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel, PE: Clone, TE: Clone, AE: Clone>
+    UniversalModel<PL, TL, PE, TE, AE>
+{
     /// Instantiate all symbolic parameters in `self` with `valuation`, validating
     /// parameter sorts, domain bounds, constraints, evaluated markings, capacities,
     /// intervals, and arc weights, and clearing `ProfileFlag::Parametric`.
     pub fn instantiate(
         &self,
         valuation: &BTreeMap<String, DataVal>,
-    ) -> Result<UniversalModel<PL, TL>, InstantiationError> {
+    ) -> Result<Self, InstantiationError> {
         let mut scalar_params: BTreeMap<String, Val> = BTreeMap::new();
         let mut concrete_params: BTreeMap<String, ConcreteVal> = BTreeMap::new();
 
@@ -316,12 +318,12 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
                     detail: "place id out of range".to_string(),
                 });
             };
-            p.kind.capacity = Some(cap);
+            p.capacity.limit = Some(cap);
         }
 
         // 3. Instantiate transition parametric intervals, guards, and updates.
         for transition in &mut out.net.transitions {
-            if let Some(timing) = &mut transition.kind.timing
+            if let Some(timing) = &mut transition.timing
                 && let Some(pi) = timing.param_interval.take()
             {
                 let iv = pi.instantiate(&scalar_params).map_err(|detail| {
@@ -332,14 +334,12 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
                 })?;
                 timing.interval = iv;
             }
-            if let Some(data) = &mut transition.kind.data {
-                if let Some(guard) = &mut data.guard {
-                    *guard = guard.substitute_params(&concrete_params);
-                }
-                if let Some(update) = &mut data.update {
-                    for expr in update.values_mut() {
-                        *expr = expr.substitute_params(&concrete_params);
-                    }
+            if let Some(guard) = &mut transition.guard {
+                *guard = guard.substitute_params(&concrete_params);
+            }
+            if let Some(update) = &mut transition.update {
+                for expr in update.values_mut() {
+                    *expr = expr.substitute_params(&concrete_params);
                 }
             }
         }
@@ -347,7 +347,7 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
         // 4. Instantiate arc guards, updates, input_patterns, and output_terms.
         let (places, transitions, mut arcs) = out.net.into_parts();
         for (arc_index, arc) in arcs.iter_mut().enumerate() {
-            if let Some(spec) = &mut arc.kind.data {
+            if let Some(spec) = &mut arc.inscription {
                 if let Some(guard) = &mut spec.guard {
                     *guard = guard.substitute_params(&concrete_params);
                 }
@@ -454,7 +454,7 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
                     arc.weight = w;
                 }
                 if spec.is_empty() {
-                    arc.kind.data = None;
+                    arc.inscription = None;
                 }
             }
         }
@@ -463,19 +463,17 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> UniversalModel<PL, TL> {
         // Reject any remaining unbound `Expr::Param` anywhere in the instantiated model.
         let mut unbound = std::collections::BTreeSet::new();
         for tr in &out.net.transitions {
-            if let Some(data) = &tr.kind.data {
-                if let Some(g) = &data.guard {
-                    g.collect_params(&mut unbound);
-                }
-                if let Some(u) = &data.update {
-                    for expr in u.values() {
-                        expr.collect_params(&mut unbound);
-                    }
+            if let Some(g) = &tr.guard {
+                g.collect_params(&mut unbound);
+            }
+            if let Some(u) = &tr.update {
+                for expr in u.values() {
+                    expr.collect_params(&mut unbound);
                 }
             }
         }
         for arc in out.net.arcs() {
-            if let Some(data) = &arc.kind.data {
+            if let Some(data) = &arc.inscription {
                 if let Some(g) = &data.guard {
                     g.collect_params(&mut unbound);
                 }

@@ -89,7 +89,6 @@ impl ExternalCodec for LolaCodec {
             stochastic: false,
             age_memory: false,
             resampling: false,
-            core: false,
             urgent: false,
         };
         let (working, report) = collect_export_degradations(model, caps);

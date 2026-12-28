@@ -19,11 +19,11 @@ pub use romeo::RomeoCodec;
 pub use tapaal::TapaalCodec;
 pub use tina::TinaCodec;
 
-use crate::net::ArcDir;
+use crate::net::{ArcDir, CapacityPolicy};
 use super::interval::{Interval, UpperBound};
 
 use super::gtspn::ClockPolicy;
-use super::lpn::{CapacityPolicy, UniversalModel};
+use super::lpn::UniversalModel;
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag};
 
 /// Capability mask describing what a target external format preserves faithfully.
@@ -39,7 +39,6 @@ pub(crate) struct FormatCaps {
     pub stochastic: bool,
     pub age_memory: bool,
     pub resampling: bool,
-    pub core: bool,
     pub urgent: bool,
 }
 
@@ -118,7 +117,7 @@ pub(crate) fn collect_export_degradations(
         .net
         .places
         .iter()
-        .any(|p| p.kind.capacity.is_some() && p.kind.capacity_policy == CapacityPolicy::Reject);
+        .any(|p| p.capacity.limit.is_some() && p.capacity.policy == CapacityPolicy::Reject);
     if has_reject_cap {
         report.record(
             caps.pass,
@@ -132,7 +131,7 @@ pub(crate) fn collect_export_degradations(
         .net
         .places
         .iter()
-        .any(|p| p.kind.capacity.is_some() && p.kind.capacity_policy == CapacityPolicy::Clamp);
+        .any(|p| p.capacity.limit.is_some() && p.capacity.policy == CapacityPolicy::Clamp);
     if has_clamp_cap {
         report.record(
             caps.pass,
@@ -142,12 +141,12 @@ pub(crate) fn collect_export_degradations(
         );
     }
 
-    let has_any_timing_spec = working.net.transitions.iter().any(|t| t.kind.timing.is_some());
+    let has_any_timing_spec = working.net.transitions.iter().any(|t| t.timing.is_some());
     let has_non_trivial_timing = working
         .net
         .transitions
         .iter()
-        .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.interval != Interval::unbounded(0)));
+        .any(|t| t.timing.as_ref().is_some_and(|ts| ts.interval != Interval::unbounded(0)));
     if !caps.transition_time
         && (has_non_trivial_timing
             || (!has_any_timing_spec && working.profiles.contains(ProfileFlag::Time)))
@@ -167,7 +166,7 @@ pub(crate) fn collect_export_degradations(
             .net
             .arcs()
             .iter()
-            .any(|a| a.kind.timing.as_ref().is_some_and(|at| at.age_interval.is_some()));
+            .any(|a| a.timing.as_ref().is_some_and(|at| at.age_interval.is_some()));
     if !caps.arc_time && has_arc_time {
         report.record(
             caps.pass,
@@ -178,8 +177,7 @@ pub(crate) fn collect_export_degradations(
     }
 
     let has_age_memory = working.net.transitions.iter().any(|t| {
-        t.kind
-            .timing
+        t.timing
             .as_ref()
             .is_some_and(|ts| ts.policy == ClockPolicy::AgeMemory)
     });
@@ -193,8 +191,7 @@ pub(crate) fn collect_export_degradations(
     }
 
     let has_resampling = working.net.transitions.iter().any(|t| {
-        t.kind
-            .timing
+        t.timing
             .as_ref()
             .is_some_and(|ts| ts.policy == ClockPolicy::Resampling)
     });
@@ -207,25 +204,11 @@ pub(crate) fn collect_export_degradations(
         );
     }
 
-    let has_core = working
-        .net
-        .transitions
-        .iter()
-        .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.core.is_some()));
-    if !caps.core && has_core {
-        report.record(
-            caps.pass,
-            dropped_time,
-            ApproximationKind::Incomplete,
-            "PTPN core bindings are not supported by target format",
-        );
-    }
-
     let has_urgent = working
         .net
         .transitions
         .iter()
-        .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.urgent));
+        .any(|t| t.timing.as_ref().is_some_and(|ts| ts.urgent));
     if !caps.urgent && has_urgent {
         report.record(
             caps.pass,

@@ -1,67 +1,79 @@
-//! Lifts from bare [`Net<(), (), ()>`] and explicit forgetful projections over
+//! Lifts from bare [`Net<PtSchema>`] and explicit forgetful projections over
 //! [`UniversalModel`].
 //!
 //! Forgetful projections strip higher-profile features explicitly and record
 //! every semantic loss in the returned [`DegradationReport`].
 
-use crate::net::{Arc, ArcDir, Marking, Net, Place, Transition};
+use crate::net::{Arc, ArcDir, Marking, Net, Place, PtSchema, Transition};
 
 use super::gtspn::{ClockPolicy, Distribution};
 use super::hlpn::ArcDataSpec;
 use super::lpn::{
-    CapacityPolicy, UniversalArc, UniversalModel, UniversalNet, UniversalPlace,
-    UniversalTransition,
+    UniversalArcExt, UniversalModel, UniversalNet, UniversalPlaceExt, UniversalTransitionExt,
 };
 use super::param::{ParamSpec, TokenInit};
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag};
 
-fn lift_arcs<AK>(net: &Net<impl Sized, impl Sized, AK>) -> Vec<Arc<UniversalArc>> {
-    net.arcs()
-        .iter()
-        .map(|arc| {
-            Arc::new(
-                arc.place,
-                arc.transition,
-                arc.direction,
-                arc.weight,
-                UniversalArc::default(),
-            )
-        })
-        .collect()
-}
-
-impl From<&Net<(), (), ()>> for UniversalNet {
-    fn from(net: &Net<(), (), ()>) -> Self {
+impl From<&Net<PtSchema>> for UniversalNet {
+    fn from(net: &Net<PtSchema>) -> Self {
         let places = net
             .places
             .iter()
-            .map(|p| Place::new(p.id, p.name.clone(), UniversalPlace::default()))
+            .map(|p| {
+                Place::from_parts(
+                    p.id,
+                    p.name.clone(),
+                    String::new(),
+                    Default::default(),
+                    UniversalPlaceExt::default(),
+                )
+            })
             .collect();
         let transitions = net
             .transitions
             .iter()
-            .map(|t| Transition::new(t.id, t.name.clone(), UniversalTransition::default()))
+            .map(|t| {
+                Transition::from_parts(
+                    t.id,
+                    t.name.clone(),
+                    String::new(),
+                    0,
+                    None,
+                    None,
+                    None,
+                    UniversalTransitionExt::default(),
+                )
+            })
             .collect();
-        let arcs = lift_arcs(net);
+        let arcs = net
+            .arcs()
+            .iter()
+            .map(|arc| {
+                Arc::from_parts(
+                    arc.place,
+                    arc.transition,
+                    arc.direction,
+                    arc.weight,
+                    None,
+                    None,
+                    UniversalArcExt::default(),
+                )
+            })
+            .collect();
         Self::from_parts(places, transitions, arcs)
     }
 }
 
-impl From<(&Net<(), (), ()>, Marking)> for UniversalModel {
-    fn from((net, initial): (&Net<(), (), ()>, Marking)) -> Self {
+impl From<(&Net<PtSchema>, Marking)> for UniversalModel {
+    fn from((net, initial): (&Net<PtSchema>, Marking)) -> Self {
         Self::new(UniversalNet::from(net), initial)
     }
 }
 
-impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
+impl<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone> UniversalModel<PL, TL, PE, TE, AE> {
     /// Strip stochastic firing distributions while keeping timing intervals,
     /// returning the relaxed model and the degradation entries introduced by
     /// this step.
-    ///
-    /// If any dropped distribution or its enclosing timing interval is invalid,
-    /// the recorded degradation is [`ApproximationKind::Incomplete`]. Non-zero
-    /// priorities embedded in [`Distribution::Immediate`] are preserved on the
-    /// transition when `transition.kind.priority` is still `0`.
     pub fn forget_stochastic(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
@@ -69,7 +81,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         let mut had_distribution = false;
         let mut has_invalid = false;
         for transition in &mut out.net.transitions {
-            if let Some(timing) = &mut transition.kind.timing
+            if let Some(timing) = &mut transition.timing
                 && let Some(dist) = timing.distribution.take()
             {
                 had_distribution = true;
@@ -85,9 +97,9 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
                 }
                 if let Distribution::Immediate { priority, .. } = dist
                     && priority != 0
-                    && transition.kind.priority == 0
+                    && transition.priority == 0
                 {
-                    transition.kind.priority = priority;
+                    transition.priority = priority;
                     out.profiles.insert(ProfileFlag::Priority);
                 }
             }
@@ -118,14 +130,13 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     }
 
     /// Strip stochastic distributions, transition timing annotations, and arc
-    /// age intervals, returning the untimed model and the degradation entries
-    /// introduced by this step.
+    /// age intervals.
     pub fn forget_timing(&self) -> (Self, DegradationReport) {
         let (mut out, mut step_report) = self.forget_stochastic();
 
         let mut had_transition_timing = false;
         for transition in &mut out.net.transitions {
-            if transition.kind.timing.take().is_some() {
+            if transition.timing.take().is_some() {
                 had_transition_timing = true;
             }
         }
@@ -139,17 +150,16 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
             );
         }
 
-        let had_arc_timing = out.net.arcs().iter().any(|arc| arc.kind.timing.is_some());
+        let had_arc_timing = out.net.arcs().iter().any(|arc| arc.timing.is_some());
         let had_age_interval = out.net.arcs().iter().any(|arc| {
-            arc.kind
-                .timing
+            arc.timing
                 .as_ref()
                 .is_some_and(|at| at.age_interval.is_some())
         });
         if had_arc_timing {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
-                arc.kind.timing = None;
+                arc.timing = None;
             }
             out.net = UniversalNet::from_parts(places, transitions, arcs);
         }
@@ -180,21 +190,19 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         out.data_store.domains.clear();
 
         for transition in &mut out.net.transitions {
-            if let Some(data) = transition.kind.data.take()
-                && !data.is_empty()
-            {
+            if transition.has_data() {
                 had_data = true;
             }
+            transition.clear_data_spec();
         }
 
         let has_arc_data = out
             .net
             .arcs()
             .iter()
-            .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_data));
+            .any(|arc| arc.inscription.as_ref().is_some_and(ArcDataSpec::has_data));
         let needs_arc_rewrite = out.net.arcs().iter().any(|arc| {
-            arc.kind
-                .data
+            arc.inscription
                 .as_ref()
                 .is_some_and(|d| d.has_data() || d.is_empty())
         });
@@ -204,13 +212,13 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         if needs_arc_rewrite {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
-                if let Some(spec) = &mut arc.kind.data {
+                if let Some(spec) = &mut arc.inscription {
                     spec.guard = None;
                     spec.update = None;
                     spec.drop_vars.clear();
                     spec.havoc_vars.clear();
                     if spec.is_empty() {
-                        arc.kind.data = None;
+                        arc.inscription = None;
                     }
                 }
             }
@@ -234,13 +242,12 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
 
     /// Strip uninstantiated symbolic parameters, replacing symbolic initial
     /// markings with `Count(0)` and clearing `param_spec` / `param_interval`.
-    /// Records [`ApproximationKind::Incomplete`] whenever parametric content is dropped.
     pub fn forget_parametric(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
-        let mut had_params = out.profiles.contains(ProfileFlag::Parametric)
-            || !out.param_spec.is_empty();
+        let mut had_params =
+            out.profiles.contains(ProfileFlag::Parametric) || !out.param_spec.is_empty();
         out.param_spec = ParamSpec::new();
 
         for slot in &mut out.initial.0 {
@@ -250,26 +257,25 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
             }
         }
         for transition in &mut out.net.transitions {
-            if let Some(timing) = &mut transition.kind.timing
+            if let Some(timing) = &mut transition.timing
                 && timing.param_interval.take().is_some()
             {
                 had_params = true;
             }
-            if let Some(data) = &mut transition.kind.data
-                && data.has_params()
-            {
+            if transition.has_data_params() {
                 had_params = true;
-                if data.guard.as_ref().is_some_and(super::expr::BoolExpr::has_params) {
-                    data.guard = None;
+                if transition
+                    .guard
+                    .as_ref()
+                    .is_some_and(super::expr::BoolExpr::has_params)
+                {
+                    transition.guard = None;
                 }
-                if let Some(upd) = &mut data.update {
+                if let Some(upd) = &mut transition.update {
                     upd.retain(|_, expr| !expr.has_params());
                     if upd.is_empty() {
-                        data.update = None;
+                        transition.update = None;
                     }
-                }
-                if data.is_empty() {
-                    transition.kind.data = None;
                 }
             }
         }
@@ -277,15 +283,19 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
             .net
             .arcs()
             .iter()
-            .any(|a| a.kind.data.as_ref().is_some_and(ArcDataSpec::has_params));
+            .any(|a| a.inscription.as_ref().is_some_and(ArcDataSpec::has_params));
         if has_arc_params {
             had_params = true;
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
-                if let Some(data) = &mut arc.kind.data
+                if let Some(data) = &mut arc.inscription
                     && data.has_params()
                 {
-                    if data.guard.as_ref().is_some_and(super::expr::BoolExpr::has_params) {
+                    if data
+                        .guard
+                        .as_ref()
+                        .is_some_and(super::expr::BoolExpr::has_params)
+                    {
                         data.guard = None;
                     }
                     if let Some(upd) = &mut data.update {
@@ -297,7 +307,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
                     data.input_patterns.retain(|t| !t.has_params());
                     data.output_terms.retain(|t| !t.has_params());
                     if data.is_empty() {
-                        arc.kind.data = None;
+                        arc.inscription = None;
                     }
                 }
             }
@@ -328,7 +338,10 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         let mut had_color = false;
         for slot in &mut out.initial.0 {
             if let TokenInit::Bag(bag) = slot {
-                if bag.distinct_values().any(|v| *v != super::expr::DataVal::Unit) {
+                if bag
+                    .distinct_values()
+                    .any(|v| *v != super::expr::DataVal::Unit)
+                {
                     had_color = true;
                 }
                 *slot = TokenInit::Count(bag.total_count());
@@ -336,7 +349,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         }
 
         for place in &mut out.net.places {
-            if let Some(sort) = place.kind.color_sort.take()
+            if let Some(sort) = place.ext.color_sort.take()
                 && sort.is_colored()
             {
                 had_color = true;
@@ -347,9 +360,9 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
             .net
             .arcs()
             .iter()
-            .any(|arc| arc.kind.data.as_ref().is_some_and(ArcDataSpec::has_color));
+            .any(|arc| arc.inscription.as_ref().is_some_and(ArcDataSpec::has_color));
         let needs_arc_rewrite = out.net.arcs().iter().any(|arc| {
-            arc.kind.data.as_ref().is_some_and(|d| {
+            arc.inscription.as_ref().is_some_and(|d| {
                 d.has_color()
                     || !d.input_patterns.is_empty()
                     || !d.output_terms.is_empty()
@@ -363,7 +376,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         if needs_arc_rewrite {
             let (places, transitions, mut arcs) = out.net.into_parts();
             for arc in &mut arcs {
-                if let Some(spec) = &mut arc.kind.data {
+                if let Some(spec) = &mut arc.inscription {
                     if spec.arc_expr.is_some()
                         && spec.input_patterns.is_empty()
                         && spec.output_terms.is_empty()
@@ -422,7 +435,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
                     spec.input_patterns.clear();
                     spec.output_terms.clear();
                     if spec.is_empty() {
-                        arc.kind.data = None;
+                        arc.inscription = None;
                     }
                 }
             }
@@ -451,15 +464,14 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     }
 
     /// Drop static transition preemption priorities (including priorities
-    /// embedded in [`Distribution::Immediate`]), returning the relaxed model
-    /// and the degradation entries introduced by this step.
+    /// embedded in [`Distribution::Immediate`]).
     pub fn forget_priorities(&self) -> (Self, DegradationReport) {
         let mut out = self.clone();
         let mut step_report = DegradationReport::new();
 
         let has_nonzero_priority = out.net.transitions.iter().any(|t| {
-            t.kind.priority != 0
-                || t.kind.timing.as_ref().is_some_and(|ts| {
+            t.priority != 0
+                || t.timing.as_ref().is_some_and(|ts| {
                     matches!(
                         ts.distribution,
                         Some(Distribution::Immediate { priority, .. }) if priority != 0
@@ -468,8 +480,8 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         });
         if out.profiles.contains(ProfileFlag::Priority) || has_nonzero_priority {
             for transition in &mut out.net.transitions {
-                transition.kind.priority = 0;
-                if let Some(timing) = &mut transition.kind.timing
+                transition.priority = 0;
+                if let Some(timing) = &mut transition.timing
                     && let Some(Distribution::Immediate { priority, .. }) =
                         &mut timing.distribution
                 {
@@ -490,8 +502,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     }
 
     /// Strip all non-LPN profile flags and payloads (`Parametric`, `Stochastic`,
-    /// `Time`, `ArcTime`, `Data`, `Color`), returning the relaxed model and the
-    /// degradation entries introduced by this step.
+    /// `Time`, `ArcTime`, `Data`, `Color`).
     pub fn forget_to_lpn(&self) -> (Self, DegradationReport) {
         let (concrete, mut step_report) = self.forget_parametric();
         let (untimed, time_step) = concrete.forget_timing();
@@ -507,13 +518,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     }
 
     /// Project this model to a clean dense-time [`UniversalModel`] skeleton
-    /// suitable for [`crate::analysis::tpn::state_class_graph`], returning the
-    /// relaxed model and the cumulative [`DegradationReport`].
-    ///
-    /// Uninstantiated parameters, stochastic densities, data/color payloads,
-    /// priorities, arc age intervals, non-enabling clock policies, core bindings,
-    /// urgency, place capacities, and broadcast arcs are reported explicitly
-    /// rather than dropped silently.
+    /// suitable for [`crate::analysis::tpn::state_class_graph`].
     pub fn to_timed_skeleton(&self) -> (Self, DegradationReport) {
         let mut report = self.degradations.clone();
         let (concrete, param_step) = self.forget_parametric();
@@ -529,8 +534,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
 
         let has_arc_time = timed.profiles.contains(ProfileFlag::ArcTime)
             || timed.net.arcs().iter().any(|arc| {
-                arc.kind
-                    .timing
+                arc.timing
                     .as_ref()
                     .is_some_and(|at| at.age_interval.is_some())
             });
@@ -545,8 +549,7 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
         }
 
         let has_non_enabling_policy = timed.net.transitions.iter().any(|t| {
-            t.kind
-                .timing
+            t.timing
                 .as_ref()
                 .is_some_and(|ts| ts.policy != ClockPolicy::EnablingMemory)
         });
@@ -559,25 +562,11 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
             );
         }
 
-        let has_core = timed
-            .net
-            .transitions
-            .iter()
-            .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.core.is_some()));
-        if has_core {
-            report.record(
-                "to_timed_skeleton",
-                None,
-                ApproximationKind::Incomplete,
-                "core bindings cannot be represented in Merlin-Farber SCG",
-            );
-        }
-
         let has_urgent = timed
             .net
             .transitions
             .iter()
-            .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.urgent));
+            .any(|t| t.timing.as_ref().is_some_and(|ts| ts.urgent));
         if has_urgent {
             report.record(
                 "to_timed_skeleton",
@@ -589,20 +578,18 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
 
         record_unbounded_and_broadcast_losses("to_timed_skeleton", &timed, &mut report);
 
-        // Actually strip the features reported above so runtime SCG behavior
-        // matches `DegradationReport`.
         for place in &mut timed.net.places {
-            place.kind.capacity = None;
+            place.capacity.limit = None;
         }
         for tr in &mut timed.net.transitions {
-            if let Some(ts) = &mut tr.kind.timing {
+            if let Some(ts) = &mut tr.timing {
                 ts.urgent = false;
             }
         }
         let (places, transitions, mut arcs) = timed.net.into_parts();
         arcs.retain(|arc| !matches!(arc.direction, ArcDir::Broadcast { .. }));
         for arc in &mut arcs {
-            arc.kind.timing = None;
+            arc.timing = None;
         }
         timed.net = UniversalNet::from_parts(places, transitions, arcs);
         timed.profiles.remove(ProfileFlag::ArcTime);
@@ -620,18 +607,18 @@ impl<PL: Clone, TL: Clone> UniversalModel<PL, TL> {
     }
 }
 
-fn record_unbounded_and_broadcast_losses<PL, TL>(
+fn record_unbounded_and_broadcast_losses<PL, TL, PE, TE, AE>(
     pass: &str,
-    model: &UniversalModel<PL, TL>,
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
     report: &mut DegradationReport,
 ) {
     let mut has_reject_cap = false;
     let mut has_clamp_cap = false;
     for place in &model.net.places {
-        if place.kind.capacity.is_some() {
-            match place.kind.capacity_policy {
-                CapacityPolicy::Reject => has_reject_cap = true,
-                CapacityPolicy::Clamp => has_clamp_cap = true,
+        if place.capacity.limit.is_some() {
+            match place.capacity.policy {
+                crate::net::CapacityPolicy::Reject => has_reject_cap = true,
+                crate::net::CapacityPolicy::Clamp => has_clamp_cap = true,
             }
         }
     }

@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{AnalysisConfig, find_deadlocks};
-use crate::net::{PlaceId, TransitionId};
+use crate::net::{NodeLabel, PlaceId, TransitionId};
 
 use super::codec::IdMap;
-use super::lpn::{NodeLabel, UniversalModel};
+use super::lpn::UniversalModel;
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
 
 /// Verification query submitted to a [`PnBackend`].
@@ -104,12 +104,12 @@ pub trait PnBackend {
     /// Verify `query` on `model`.
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult;
 
-    /// Verify `query` on a custom-labeled [`UniversalModel<PL, TL>`]. Defaults
+    /// Verify `query` on a custom-labeled/extended [`UniversalModel`]. Defaults
     /// to projecting labels via [`UniversalModel::erase_labels`]; built-in
     /// backends override this for zero-copy verification.
-    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel>(
+    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
     ) -> BackendResult
     where
@@ -131,19 +131,30 @@ impl BuiltinLpnBackend {
         Self { config }
     }
 
-    /// Verify `query` on any custom-labeled [`UniversalModel<PL, TL>`] directly
-    /// without erasing domain label payloads.
-    pub fn verify_model<PL: Clone, TL: Clone>(
+    /// Verify `query` on any custom-labeled/extended [`UniversalModel`] directly
+    /// without erasing domain payloads, treating any blocked state as a deadlock.
+    pub fn verify_model<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
     ) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
+    }
+
+    /// Verify `query` on any custom-labeled/extended [`UniversalModel`] using a
+    /// caller-supplied deadlock predicate evaluated on blocked markings.
+    pub fn verify_with_deadlock<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+        query: &QuerySpec,
+        is_deadlock: impl Fn(&crate::net::Marking) -> bool,
+    ) -> BackendResult {
+        self.verify_generic(model, query, is_deadlock)
     }
 }
 
-fn trace_steps<PL, TL>(
-    model: &UniversalModel<PL, TL>,
+fn trace_steps<PL, TL, PE, TE, AE>(
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
     trace: Vec<TransitionId>,
 ) -> Vec<BackendTraceStep> {
     trace
@@ -172,23 +183,24 @@ impl PnBackend for BuiltinLpnBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
     }
 
-    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel>(
+    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
     ) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
     }
 }
 
 impl BuiltinLpnBackend {
-    fn verify_generic<PL: Clone, TL: Clone>(
+    fn verify_generic<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
+        is_deadlock: impl Fn(&crate::net::Marking) -> bool,
     ) -> BackendResult {
         let (lpn, step_deg) = model.forget_to_lpn();
         let mut degradations = model.degradations.clone();
@@ -213,7 +225,7 @@ impl BuiltinLpnBackend {
                             .to_string(),
                     };
                 }
-                let deadlocks = find_deadlocks(&graph, |m| lpn.net.is_deadlock(m));
+                let deadlocks = find_deadlocks(&graph, is_deadlock);
                 if let Some(&first_dead) = deadlocks.first() {
                     let witness = trace_steps(&lpn, graph.trace_to(first_dead));
                     BackendResult {

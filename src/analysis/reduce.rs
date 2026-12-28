@@ -1,19 +1,15 @@
 //! Pluggable property-preserving structural Petri-net reduction traits.
 //!
-//! [`NetReducer`] abstracts structural net reductions (such as linear-sequence
-//! agglomeration, redundant self-loop elimination, or domain-specific
-//! property-preserving rewrites) behind a uniform contract accepting a
-//! [`PreservedSet`] of observable places and transitions.
+//! [`NetReducer<S>`] abstracts structural net reductions over any
+//! [`Net<S>`] behind a uniform contract accepting a [`PreservedSet`] of
+//! observable places and transitions.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{ArcDir, Marking, Net, PlaceId, TransitionId};
-use crate::universal::{
-    NodeLabel, ProfileFlag, TokenInit, UnipnProfile, UniversalArc, UniversalModel, UniversalPlace,
-    UniversalTransition,
-};
+use crate::net::{ArcDir, Marking, Net, NetSchema, NodeLabel, PlaceId, TransitionId};
+use crate::universal::{ProfileFlag, UnipnProfile, UniversalModel, UniversalSchema};
 
 /// Places and transitions that a [`NetReducer`] must preserve verbatim because
 /// downstream detectors, temporal formulas, or provenance checks observe them.
@@ -50,11 +46,10 @@ impl PreservedSet {
     }
 }
 
-/// Output of a [`NetReducer`] pass over a Petri net and initial marking.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReductionOutput<PK, TK, AK, T = usize> {
-    pub net: Net<PK, TK, AK>,
-    pub initial: Marking<T>,
+/// Output of a [`NetReducer`] pass over a [`Net<S>`] and initial marking.
+pub struct ReductionOutput<S: NetSchema> {
+    pub net: Net<S>,
+    pub initial: Marking<S::Token>,
     /// Index mapping from original place index to reduced [`PlaceId`] (`None` if eliminated).
     pub place_map: Vec<Option<PlaceId>>,
     /// Index mapping from original transition index to reduced [`TransitionId`] (`None` if eliminated).
@@ -63,28 +58,81 @@ pub struct ReductionOutput<PK, TK, AK, T = usize> {
     pub removed_transitions: usize,
 }
 
-/// Pluggable structural Petri-net reducer operating on any generic [`Net`].
-pub trait NetReducer<PK, TK, AK, T = usize> {
+impl<S: NetSchema> std::fmt::Debug for ReductionOutput<S>
+where
+    Net<S>: std::fmt::Debug,
+    S::Token: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReductionOutput")
+            .field("net", &self.net)
+            .field("initial", &self.initial)
+            .field("place_map", &self.place_map)
+            .field("transition_map", &self.transition_map)
+            .field("removed_places", &self.removed_places)
+            .field("removed_transitions", &self.removed_transitions)
+            .finish()
+    }
+}
+
+impl<S: NetSchema> Clone for ReductionOutput<S>
+where
+    Net<S>: Clone,
+    S::Token: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            net: self.net.clone(),
+            initial: self.initial.clone(),
+            place_map: self.place_map.clone(),
+            transition_map: self.transition_map.clone(),
+            removed_places: self.removed_places,
+            removed_transitions: self.removed_transitions,
+        }
+    }
+}
+
+impl<S: NetSchema> PartialEq for ReductionOutput<S>
+where
+    Net<S>: PartialEq,
+    S::Token: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.net == other.net
+            && self.initial == other.initial
+            && self.place_map == other.place_map
+            && self.transition_map == other.transition_map
+            && self.removed_places == other.removed_places
+            && self.removed_transitions == other.removed_transitions
+    }
+}
+
+/// Pluggable structural Petri-net reducer operating on any schema-generic [`Net<S>`].
+pub trait NetReducer<S: NetSchema> {
     /// Reduce `net` and `initial` while preserving every element in `preserved`.
     fn reduce(
         &self,
-        net: &Net<PK, TK, AK>,
-        initial: &Marking<T>,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
         preserved: &PreservedSet,
-    ) -> ReductionOutput<PK, TK, AK, T>;
+    ) -> ReductionOutput<S>;
 }
 
 /// No-op [`NetReducer`] returning an unmodified clone with identity mappings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IdentityReducer;
 
-impl<PK: Clone, TK: Clone, AK: Clone, T: Clone> NetReducer<PK, TK, AK, T> for IdentityReducer {
+impl<S: NetSchema> NetReducer<S> for IdentityReducer
+where
+    Net<S>: Clone,
+    S::Token: Clone,
+{
     fn reduce(
         &self,
-        net: &Net<PK, TK, AK>,
-        initial: &Marking<T>,
+        net: &Net<S>,
+        initial: &Marking<S::Token>,
         _preserved: &PreservedSet,
-    ) -> ReductionOutput<PK, TK, AK, T> {
+    ) -> ReductionOutput<S> {
         let place_map = (0..net.num_places()).map(|i| Some(PlaceId(i))).collect();
         let transition_map = (0..net.num_transitions())
             .map(|i| Some(TransitionId(i)))
@@ -100,22 +148,26 @@ impl<PK: Clone, TK: Clone, AK: Clone, T: Clone> NetReducer<PK, TK, AK, T> for Id
     }
 }
 
-/// Result of applying a [`NetReducer`] to a [`UniversalModel`].
+/// Result of applying a [`NetReducer`] or [`ModelReducer`] to a [`UniversalModel`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct ModelReduction<PL = String, TL = String> {
-    pub model: UniversalModel<PL, TL>,
+pub struct ModelReduction<PL = String, TL = String, PE = (), TE = (), AE = ()> {
+    pub model: UniversalModel<PL, TL, PE, TE, AE>,
     pub place_map: Vec<Option<PlaceId>>,
     pub transition_map: Vec<Option<TransitionId>>,
     pub removed_places: usize,
     pub removed_transitions: usize,
 }
 
-impl<PL, TL> UniversalModel<PL, TL> {
+impl<PL, TL, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE> {
     /// Apply any [`NetReducer`] to this model, remapping symbolic place
     /// capacities and returning the reduced [`UniversalModel`] plus node maps.
-    pub fn reduce_with<R>(&self, reducer: &R, preserved: &PreservedSet) -> ModelReduction<PL, TL>
+    pub fn reduce_with<R>(
+        &self,
+        reducer: &R,
+        preserved: &PreservedSet,
+    ) -> ModelReduction<PL, TL, PE, TE, AE>
     where
-        R: NetReducer<UniversalPlace<PL>, UniversalTransition<TL>, UniversalArc, TokenInit>,
+        R: NetReducer<UniversalSchema<PL, TL, PE, TE, AE>>,
     {
         let out = reducer.reduce(&self.net, &self.initial, preserved);
         let mut param_spec = self.param_spec.clone();
@@ -145,51 +197,47 @@ impl<PL, TL> UniversalModel<PL, TL> {
     }
 
     /// Apply a profile-aware [`ModelReducer`] to this model.
-    pub fn reduce_model_with<R: ModelReducer<PL, TL>>(
+    pub fn reduce_model_with<R: ModelReducer<PL, TL, PE, TE, AE>>(
         &self,
         reducer: &R,
         preserved: &PreservedSet,
-    ) -> ModelReduction<PL, TL> {
+    ) -> ModelReduction<PL, TL, PE, TE, AE> {
         reducer.reduce_model(self, preserved)
     }
 }
 
-/// Profile-aware structural reducer operating on full [`UniversalModel<PL, TL>`]
-/// instances (inspecting `profiles`, `data_store`, and `param_spec` before
-/// applying rewrites so timed, stochastic, colored, or parametric semantics are
-/// never corrupted silently).
-pub trait ModelReducer<PL = String, TL = String> {
+/// Profile-aware structural reducer operating on full [`UniversalModel`] instances.
+pub trait ModelReducer<PL = String, TL = String, PE = (), TE = (), AE = ()> {
     /// Profile flags that this reducer handles soundly.
     fn supported_profiles(&self) -> UnipnProfile;
 
     /// Reduce `model` while keeping every node in `preserved` intact.
     fn reduce_model(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         preserved: &PreservedSet,
-    ) -> ModelReduction<PL, TL>;
+    ) -> ModelReduction<PL, TL, PE, TE, AE>;
 }
 
 /// One composable profile-aware structural reduction rule.
-pub trait ReductionRule<PL = String, TL = String> {
+pub trait ReductionRule<PL = String, TL = String, PE = (), TE = (), AE = ()> {
     /// Human-readable rule identifier.
     fn name(&self) -> &'static str;
 
     /// Profile flags under which this rule is sound.
     fn supported_profiles(&self) -> UnipnProfile;
 
-    /// Apply one step of this rule, returning `None` if no reduction applies
-    /// (or if `model.profiles` is outside [`Self::supported_profiles`]).
+    /// Apply one step of this rule, returning `None` if no reduction applies.
     fn apply(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         preserved: &PreservedSet,
-    ) -> Option<ModelReduction<PL, TL>>;
+    ) -> Option<ModelReduction<PL, TL, PE, TE, AE>>;
 }
 
-fn identity_model_reduction<PL: Clone, TL: Clone>(
-    model: &UniversalModel<PL, TL>,
-) -> ModelReduction<PL, TL> {
+fn identity_model_reduction<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
+) -> ModelReduction<PL, TL, PE, TE, AE> {
     let place_map = (0..model.net.num_places())
         .map(|i| Some(PlaceId(i)))
         .collect();
@@ -228,18 +276,18 @@ fn profile_covered_by(active: UnipnProfile, supported: UnipnProfile) -> bool {
 }
 
 /// Composable fixed-point pipeline executing profile-checked [`ReductionRule`]s.
-pub struct ReductionPipeline<PL = String, TL = String> {
-    rules: Vec<Box<dyn ReductionRule<PL, TL>>>,
+pub struct ReductionPipeline<PL = String, TL = String, PE = (), TE = (), AE = ()> {
+    rules: Vec<Box<dyn ReductionRule<PL, TL, PE, TE, AE>>>,
     max_rounds: usize,
 }
 
-impl<PL, TL> Default for ReductionPipeline<PL, TL> {
+impl<PL, TL, PE, TE, AE> Default for ReductionPipeline<PL, TL, PE, TE, AE> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<PL, TL> ReductionPipeline<PL, TL> {
+impl<PL, TL, PE, TE, AE> ReductionPipeline<PL, TL, PE, TE, AE> {
     /// Create an empty pipeline with a default cap of 8 fixed-point rounds.
     pub fn new() -> Self {
         Self {
@@ -255,12 +303,14 @@ impl<PL, TL> ReductionPipeline<PL, TL> {
     }
 
     /// Register a [`ReductionRule`] in execution order.
-    pub fn add_rule(&mut self, rule: Box<dyn ReductionRule<PL, TL>>) {
+    pub fn add_rule(&mut self, rule: Box<dyn ReductionRule<PL, TL, PE, TE, AE>>) {
         self.rules.push(rule);
     }
 }
 
-impl<PL: Clone, TL: Clone> ModelReducer<PL, TL> for ReductionPipeline<PL, TL> {
+impl<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone> ModelReducer<PL, TL, PE, TE, AE>
+    for ReductionPipeline<PL, TL, PE, TE, AE>
+{
     fn supported_profiles(&self) -> UnipnProfile {
         let mut iter = self.rules.iter().map(|r| r.supported_profiles());
         let Some(first) = iter.next() else {
@@ -277,9 +327,9 @@ impl<PL: Clone, TL: Clone> ModelReducer<PL, TL> for ReductionPipeline<PL, TL> {
 
     fn reduce_model(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         preserved: &PreservedSet,
-    ) -> ModelReduction<PL, TL> {
+    ) -> ModelReduction<PL, TL, PE, TE, AE> {
         let orig_p = model.net.num_places();
         let orig_t = model.net.num_transitions();
         let mut cur = model.clone();
@@ -341,8 +391,13 @@ impl<PL: Clone, TL: Clone> ModelReducer<PL, TL> for ReductionPipeline<PL, TL> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DuplicateSilentTransitionRule;
 
-impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> ReductionRule<PL, TL>
-    for DuplicateSilentTransitionRule
+impl<PL, TL, PE, TE, AE> ReductionRule<PL, TL, PE, TE, AE> for DuplicateSilentTransitionRule
+where
+    PL: Clone + NodeLabel,
+    TL: Clone + NodeLabel,
+    PE: Clone,
+    TE: Clone,
+    AE: Clone,
 {
     fn name(&self) -> &'static str {
         "duplicate_silent_transition"
@@ -354,12 +409,12 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> ReductionRule<PL, TL>
 
     fn apply(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         preserved: &PreservedSet,
-    ) -> Option<ModelReduction<PL, TL>> {
+    ) -> Option<ModelReduction<PL, TL, PE, TE, AE>> {
         if !profile_covered_by(
             model.profiles,
-            <Self as ReductionRule<PL, TL>>::supported_profiles(self),
+            <Self as ReductionRule<PL, TL, PE, TE, AE>>::supported_profiles(self),
         ) {
             return None;
         }
@@ -370,17 +425,17 @@ impl<PL: Clone + NodeLabel, TL: Clone + NodeLabel> ReductionRule<PL, TL>
 
         for t in &model.net.transitions {
             if preserved.is_transition_preserved(t.id)
-                || !t.kind.label.is_silent()
-                || t.kind.data.is_some()
-                || t.kind.timing.is_some()
-                || t.kind.priority != 0
+                || !t.label.is_silent()
+                || t.has_data()
+                || t.timing.is_some()
+                || t.priority != 0
             {
                 continue;
             }
             let mut sig = Vec::new();
             let mut linear_ok = true;
             for arc in model.net.arcs_for(t.id) {
-                if arc.kind.data.is_some() || arc.kind.timing.is_some() {
+                if arc.inscription.is_some() || arc.timing.is_some() {
                     linear_ok = false;
                     break;
                 }

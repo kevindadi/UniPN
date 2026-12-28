@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 
-use crate::net::{Net, TransitionId};
+use crate::net::{Net, NetSchema, TransitionId};
 use crate::universal::{DataVal, FiredMode, Interval};
 
 use super::{
@@ -449,8 +449,8 @@ pub fn find_deadlocks_in<G: StateGraph>(
 }
 
 /// Return transitions of `net` that never fired on any edge of `graph`, in ID order.
-pub fn unfired_transitions_in<PK, TK, AK, G: StateGraph>(
-    net: &Net<PK, TK, AK>,
+pub fn unfired_transitions_in<S: NetSchema, G: StateGraph>(
+    net: &Net<S>,
     graph: &G,
 ) -> Vec<TransitionId>
 where

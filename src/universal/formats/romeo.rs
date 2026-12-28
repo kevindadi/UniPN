@@ -40,7 +40,6 @@ impl ExternalCodec for RomeoCodec {
             stochastic: false,
             age_memory: true,
             resampling: false,
-            core: false,
             urgent: false,
         };
         let (working, report) = collect_export_degradations(model, caps);
@@ -52,10 +51,10 @@ impl ExternalCodec for RomeoCodec {
         for place in &working.net.places {
             let ext = (place.id.index() + 1).to_string();
             id_map.insert_place(place.id, &ext);
-            let label = if place.kind.label.is_empty() {
+            let label = if place.label.is_empty() {
                 &place.name
             } else {
-                &place.kind.label
+                &place.label
             };
             let marking = working.initial.tokens(place.id);
             out.push_str(&format!(
@@ -67,12 +66,12 @@ impl ExternalCodec for RomeoCodec {
         for transition in &working.net.transitions {
             let ext = (transition.id.index() + 1).to_string();
             id_map.insert_transition(transition.id, &ext);
-            let label = if transition.kind.label.is_empty() {
+            let label = if transition.label.is_empty() {
                 &transition.name
             } else {
-                &transition.kind.label
+                &transition.label
             };
-            let (interval, stopwatch) = match &transition.kind.timing {
+            let (interval, stopwatch) = match &transition.timing {
                 Some(ts) => {
                     if !ts.interval.is_valid() {
                         return Err(CodecError::InvalidModel {
@@ -95,7 +94,7 @@ impl ExternalCodec for RomeoCodec {
                 xml_escape(label),
                 interval.lower,
                 interval.lower_open,
-                transition.kind.priority
+                transition.priority
             ));
         }
 
@@ -235,7 +234,7 @@ impl ExternalCodec for RomeoCodec {
             };
             let timing = TimingSpec::interval(interval).with_policy(policy);
             let tid = builder.add_timed_transition(ext, label, timing);
-            builder.net_mut().transitions[tid.index()].kind.priority = priority;
+            builder.net_mut().transitions[tid.index()].priority = priority;
             id_map.insert_transition(tid, ext);
         }
 

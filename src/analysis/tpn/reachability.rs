@@ -1,6 +1,6 @@
 //! State-class reachability for dense-time TPNs (Berthomieu–Menasche).
 //!
-//! [`StateClassSpace`] wraps a [`UniversalNet`] and a [`TpnSemantics`] and implements
+//! [`StateClassSpace`] wraps any timed [`Net`] and a [`TpnSemantics`] and implements
 //! [`NetLike`] with [`StateClass`] as its state, so the generic
 //! [`explore`], [`find_deadlocks`](crate::analysis::find_deadlocks),
 //! and the label-level analyses in [`analysis::labels`](crate::analysis::labels)
@@ -39,9 +39,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{AnalysisConfig, NetLike, ReachabilityGraph, Semantics, explore};
-use crate::net::{ArcDir, Marking, TransitionId};
-use crate::universal::UniversalNet;
-use crate::universal::interval::Interval;
+use crate::net::{ArcDir, Interval, Marking, Net, NetSchema, TransitionId, TransitionTiming};
 
 use super::dbm::Overflow;
 use super::state_class::{FiringDomain, InstanceKey, StateClass};
@@ -141,18 +139,21 @@ impl Default for TpnSemantics {
     }
 }
 
-/// A [`UniversalNet`] explored under a [`TpnSemantics`], with [`StateClass`] as the
-/// state.
+/// A timed [`Net<S>`] explored under a [`TpnSemantics`], with [`StateClass`] as the state.
 ///
-/// This is the adapter that lets the generic explorer and the label-level
-/// analyses run over the state-class graph without a second explorer.
-pub struct StateClassSpace<'a, PL = String, TL = String> {
-    net: &'a UniversalNet<PL, TL>,
+/// Works for any schema whose `Timing` implements [`TransitionTiming<u64>`] and
+/// whose net implements [`Semantics<State = Marking>`].
+pub struct StateClassSpace<'a, S: NetSchema> {
+    net: &'a Net<S>,
     semantics: TpnSemantics,
 }
 
-impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
-    pub fn new(net: &'a UniversalNet<PL, TL>, semantics: TpnSemantics) -> Self {
+impl<'a, S: NetSchema> StateClassSpace<'a, S>
+where
+    S::Timing: TransitionTiming<u64>,
+    Net<S>: Semantics<State = Marking>,
+{
+    pub fn new(net: &'a Net<S>, semantics: TpnSemantics) -> Self {
         StateClassSpace { net, semantics }
     }
 
@@ -160,8 +161,7 @@ impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
     fn interval_of(&self, t: TransitionId) -> Interval {
         self.net
             .transition(t)
-            .and_then(|tr| tr.kind.timing.as_ref())
-            .map_or_else(|| Interval::unbounded(0), |ts| ts.interval)
+            .map_or_else(|| Interval::unbounded(0), |tr| tr.timing.firing_interval())
     }
 
     /// The enabling degree of `t` at `marking`: the minimum over its input
@@ -383,7 +383,11 @@ impl<'a, PL, TL> StateClassSpace<'a, PL, TL> {
     }
 }
 
-impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
+impl<S: NetSchema> NetLike for StateClassSpace<'_, S>
+where
+    S::Timing: TransitionTiming<u64>,
+    Net<S>: Semantics<State = Marking>,
+{
     type State = StateClass;
 
     fn num_places(&self) -> usize {
@@ -404,8 +408,6 @@ impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
     }
 
     fn fire(&self, state: &StateClass, transition: TransitionId) -> Option<StateClass> {
-        // The oldest instance fires, for both firing policies (see the module
-        // docs for why `Any` and `OldestFirst` share this implementation).
         self.fire_instance(
             state,
             InstanceKey {
@@ -416,7 +418,11 @@ impl<PL, TL> NetLike for StateClassSpace<'_, PL, TL> {
     }
 }
 
-impl<PL, TL> crate::analysis::ObservableTransitionSystem for StateClassSpace<'_, PL, TL> {
+impl<S: NetSchema> crate::analysis::ObservableTransitionSystem for StateClassSpace<'_, S>
+where
+    S::Timing: TransitionTiming<u64>,
+    Net<S>: Semantics<State = Marking>,
+{
     type Event = crate::analysis::StepDiagnostic;
 
     fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
@@ -442,35 +448,36 @@ impl<PL, TL> crate::analysis::ObservableTransitionSystem for StateClassSpace<'_,
     }
 }
 
-/// Explore the state-class reachability graph of `net` from `initial` under
-/// `semantics` using any pluggable [`StateExplorer`](crate::analysis::StateExplorer).
-pub fn state_class_graph_with<'a, PL, TL, E>(
-    net: &'a UniversalNet<PL, TL>,
+/// Explore the state-class reachability graph of any timed `Net<S>` from
+/// `initial` under `semantics` using any pluggable [`StateExplorer`](crate::analysis::StateExplorer).
+pub fn state_class_graph_with<'a, S: NetSchema, E>(
+    net: &'a Net<S>,
     initial: Marking,
     semantics: TpnSemantics,
     explorer: &E,
 ) -> Result<Result<E::Graph, E::Error>, Overflow>
 where
-    E: crate::analysis::StateExplorer<StateClassSpace<'a, PL, TL>>,
+    S::Timing: TransitionTiming<u64>,
+    Net<S>: Semantics<State = Marking>,
+    E: crate::analysis::StateExplorer<StateClassSpace<'a, S>>,
 {
     let space = StateClassSpace::new(net, semantics);
     let initial_class = space.initial_class(&initial)?;
     Ok(explorer.explore(&space, initial_class))
 }
 
-/// Build the state-class reachability graph of `net` from `initial` under
-/// `semantics`, reusing the generic explorer.
-///
-/// Returns [`Overflow`] if the initial class cannot be represented (an
-/// interval endpoint exceeds `i64`); a firing-time overflow during exploration
-/// is treated as "that transition cannot fire", exactly as [`NetLike::fire`]
-/// returning `None`.
-pub fn state_class_graph<PL, TL>(
-    net: &UniversalNet<PL, TL>,
+/// Build the state-class reachability graph of any timed `Net<S>` from
+/// `initial` under `semantics`, reusing the generic explorer.
+pub fn state_class_graph<S: NetSchema>(
+    net: &Net<S>,
     initial: Marking,
     semantics: TpnSemantics,
     config: &AnalysisConfig,
-) -> Result<ReachabilityGraph<StateClass>, Overflow> {
+) -> Result<ReachabilityGraph<StateClass>, Overflow>
+where
+    S::Timing: TransitionTiming<u64>,
+    Net<S>: Semantics<State = Marking>,
+{
     let space = StateClassSpace::new(net, semantics);
     let initial_class = space.initial_class(&initial)?;
     Ok(explore(&space, initial_class, config))

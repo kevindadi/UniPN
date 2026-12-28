@@ -164,7 +164,7 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-impl<PL, TL> UniversalModel<PL, TL> {
+impl<PL, TL, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE> {
     /// Collect all structural and parameter violations in deterministic order.
     ///
     /// Note that `initial.tokens(p) > capacity` is intentionally allowed because
@@ -181,7 +181,7 @@ impl<PL, TL> UniversalModel<PL, TL> {
                     actual: place.id,
                 });
             }
-            if let Some(sort) = &place.kind.color_sort
+            if let Some(sort) = &place.ext.color_sort
                 && !sort.is_valid()
             {
                 errors.push(ValidationError::InvalidPlaceColorSort { place: place.id });
@@ -195,7 +195,7 @@ impl<PL, TL> UniversalModel<PL, TL> {
                     actual: transition.id,
                 });
             }
-            if let Some(timing) = &transition.kind.timing {
+            if let Some(timing) = &transition.timing {
                 if let Err(err) = timing.validate() {
                     errors.push(ValidationError::InvalidTransitionTiming {
                         transition: transition.id,
@@ -260,13 +260,13 @@ impl<PL, TL> UniversalModel<PL, TL> {
                     }
                 }
             }
-            if let Some(timing) = &arc.kind.timing
+            if let Some(timing) = &arc.timing
                 && let Some(interval) = timing.age_interval
                 && !interval.is_valid()
             {
                 errors.push(ValidationError::InvalidArcTiming { arc_index });
             }
-            if let Some(data) = &arc.kind.data {
+            if let Some(data) = &arc.inscription {
                 let bad_in = data.input_patterns.iter().any(|t| {
                     matches!(
                         t.multiplicity,

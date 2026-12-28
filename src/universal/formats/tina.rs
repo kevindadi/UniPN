@@ -86,7 +86,6 @@ impl ExternalCodec for TinaCodec {
             stochastic: false,
             age_memory: false,
             resampling: false,
-            core: false,
             urgent: false,
         };
         let (working, report) = collect_export_degradations(model, caps);
@@ -108,7 +107,7 @@ impl ExternalCodec for TinaCodec {
         for transition in &working.net.transitions {
             let ext = IdMap::sanitize_id("t", &transition.name, transition.id.index(), &mut used);
             id_map.insert_transition(transition.id, &ext);
-            let interval = match &transition.kind.timing {
+            let interval = match &transition.timing {
                 Some(ts) => {
                     if !ts.interval.is_valid() {
                         return Err(CodecError::InvalidModel {

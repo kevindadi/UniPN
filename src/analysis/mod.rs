@@ -3,14 +3,10 @@
 //! The algorithms are domain-neutral and depend only on the [`NetLike`]
 //! firing contract. The explorer reports which states are *blocked* (no
 //! enabled transitions); whether a blocked state is a *deadlock* is decided by
-//! the caller via [`find_deadlocks`], and a caller whose place kind implements
-//! [`PlaceRole`](crate::net::PlaceRole) already has that predicate in
-//! [`Net::is_deadlock`](crate::net::Net::is_deadlock).
+//! the caller via [`find_deadlocks`].
 //!
-//! [`conflict_sets`] and [`unfired_transitions`] are here rather than under a
-//! frontend because their answers do not depend on any kind: sharing an input
-//! place and never appearing on an edge are properties of the structure and of
-//! the explored graph.
+//! [`conflict_sets`] and [`unfired_transitions`] depend only on graph structure
+//! and the explored state graph.
 //!
 //! [`labels`] holds the checks that read a net only through its labels —
 //! partitions, per-label token totals, label-level dead code, and reachability
@@ -20,7 +16,7 @@
 //! incidence matrix (Farkas), and says which P-semiflows are invariants of a
 //! net's behavior given its reset arcs and capacities.
 //!
-//! Dense-time state-class reachability over [`UniversalNet`](crate::universal::UniversalNet)
+//! Dense-time state-class reachability over any timed [`Net`]
 //! lives in `analysis::tpn` when the `timed` feature is enabled.
 
 pub mod graph;
@@ -43,7 +39,8 @@ pub use graph::{
     find_deadlocks_in, unfired_transitions_in,
 };
 pub use obligations::{
-    BugKind, ObligationReport, ObligationStateView, ObligationViolation, check_obligations_graph,
+    FairnessAttribution, NoFairnessAttribution, ObligationReport, ObligationSpec,
+    ObligationViolation, check_obligations, check_obligations_graph,
 };
 pub use observe::{
     CapacityClampEvent, ObservableTransitionSystem, StepDiagnostic, StepObserver,
@@ -65,7 +62,7 @@ pub use refinement::{
 pub use structural::{
     LinearConstraint, LinearOptDir, LinearProgram, LinearSense, LinearSolution, LinearSolver,
     LinearVarSpec, PInvariantProver, StateEquationVerdict, StructuralProperty, StructuralProver,
-    StructuralVerdict, check_state_equation_reachability,
+    StructuralVerdict, check_net_state_equation_reachability, check_state_equation_reachability,
 };
 pub use temporal::{
     ActionAtomEvaluator, AtomEvaluator, BuiltinCtlChecker, BuiltinLtlChecker,
@@ -81,7 +78,7 @@ use hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::hash::Hash;
 
-use crate::net::{ArcDir, Net, PlaceId, TransitionId};
+use crate::net::{ArcDir, Net, NetSchema, PlaceId, TransitionId};
 
 /// The firing contract a net must satisfy to be analyzed.
 ///
@@ -143,7 +140,7 @@ pub trait Semantics {
     fn fire_enabled(&self, state: &Self::State, transition: TransitionId) -> Option<Self::State>;
 }
 
-impl<PK, TK, AK> NetLike for Net<PK, TK, AK>
+impl<S: NetSchema> NetLike for Net<S>
 where
     Self: Semantics,
 {
@@ -430,10 +427,6 @@ pub fn explore<N: NetLike>(
 
 /// Classify the blocked states of a graph into deadlock state indices using the
 /// caller-supplied predicate.
-///
-/// For a net whose place kind implements [`PlaceRole`](crate::net::PlaceRole)
-/// the predicate is already written:
-/// [`Net::is_deadlock`](crate::net::Net::is_deadlock).
 pub fn find_deadlocks<S, A>(
     graph: &ReachabilityGraph<S, A>,
     is_deadlock: impl Fn(&S) -> bool,
@@ -447,10 +440,7 @@ pub fn find_deadlocks<S, A>(
 }
 
 /// Transition pairs that share an input place, and so compete for it.
-///
-/// Purely structural — no marking, no kinds — which is why it serves both the
-/// CVN's conflict reporting and ConcBugDect's race candidates.
-pub fn conflict_sets<PK, TK, AK>(net: &Net<PK, TK, AK>) -> Vec<(TransitionId, TransitionId)> {
+pub fn conflict_sets<S: NetSchema>(net: &Net<S>) -> Vec<(TransitionId, TransitionId)> {
     let mut by_place: HashMap<PlaceId, Vec<TransitionId>> = HashMap::new();
     for t in net.transition_ids() {
         for arc in net.arcs_of(t, ArcDir::Input) {
@@ -473,11 +463,9 @@ pub fn conflict_sets<PK, TK, AK>(net: &Net<PK, TK, AK>) -> Vec<(TransitionId, Tr
 }
 
 /// The transitions that never fired on any edge of `graph`, in id order.
-///
-/// Callers that group transitions into families can fold the returned IDs afterwards.
-pub fn unfired_transitions<PK, TK, AK, S, A: ActionTransition>(
-    net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S, A>,
+pub fn unfired_transitions<S: NetSchema, St, A: ActionTransition>(
+    net: &Net<S>,
+    graph: &ReachabilityGraph<St, A>,
 ) -> Vec<TransitionId> {
     let fired = graph.fired_transitions();
     let mut dead: Vec<TransitionId> = net

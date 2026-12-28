@@ -7,7 +7,7 @@ use super::super::interval::Interval;
 
 use super::super::codec::{CodecError, ExternalCodec, IdMap};
 use super::super::gtspn::{ArcTiming, TimingSpec};
-use super::super::lpn::{UniversalArc, UniversalBuilder, UniversalModel};
+use super::super::lpn::{UniversalArcExt, UniversalBuilder, UniversalModel};
 use super::super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 use super::xml::{parse_xml, xml_escape};
 use super::{FormatCaps, collect_export_degradations, format_interval_std, parse_interval_std};
@@ -42,7 +42,6 @@ impl ExternalCodec for TapaalCodec {
             stochastic: false,
             age_memory: false,
             resampling: false,
-            core: false,
             urgent: true,
         };
         let (working, report) = collect_export_degradations(model, caps);
@@ -56,10 +55,10 @@ impl ExternalCodec for TapaalCodec {
         for place in &working.net.places {
             let ext = IdMap::sanitize_id("p", &place.name, place.id.index(), &mut used);
             id_map.insert_place(place.id, &ext);
-            let label = if place.kind.label.is_empty() {
+            let label = if place.label.is_empty() {
                 &place.name
             } else {
-                &place.kind.label
+                &place.label
             };
             let marking = working.initial.tokens(place.id);
             out.push_str(&format!(
@@ -71,12 +70,12 @@ impl ExternalCodec for TapaalCodec {
         for transition in &working.net.transitions {
             let ext = IdMap::sanitize_id("t", &transition.name, transition.id.index(), &mut used);
             id_map.insert_transition(transition.id, &ext);
-            let label = if transition.kind.label.is_empty() {
+            let label = if transition.label.is_empty() {
                 &transition.name
             } else {
-                &transition.kind.label
+                &transition.label
             };
-            let urgent = transition.kind.timing.as_ref().is_some_and(|ts| ts.urgent);
+            let urgent = transition.timing.as_ref().is_some_and(|ts| ts.urgent);
             out.push_str(&format!(
                 "    <transition id=\"{ext}\" name=\"{}\" urgent=\"{urgent}\"/>\n",
                 xml_escape(label)
@@ -100,7 +99,7 @@ impl ExternalCodec for TapaalCodec {
                     ),
                 });
             };
-            let age = match arc.kind.timing.and_then(|at| at.age_interval) {
+            let age = match arc.timing.and_then(|at| at.age_interval) {
                 Some(iv) => {
                     if !iv.is_valid() {
                         return Err(CodecError::InvalidModel {
@@ -275,11 +274,8 @@ impl ExternalCodec for TapaalCodec {
                     } else {
                         ArcDir::Input
                     };
-                    let mut kind = UniversalArc::default();
-                    if let Some(iv) = age {
-                        kind = kind.with_timing(ArcTiming::age(iv));
-                    }
-                    builder.add_arc(pid, tid, dir, weight, kind);
+                    let timing = age.map(ArcTiming::age);
+                    builder.add_arc_with(pid, tid, dir, weight, timing, None, UniversalArcExt::default());
                 }
                 "outputArc" => {
                     let source = child.attr("source").ok_or_else(|| CodecError::ParseError {

@@ -41,7 +41,6 @@ impl ExternalCodec for PnmlCodec {
             stochastic: false,
             age_memory: false,
             resampling: false,
-            core: false,
             urgent: false,
         };
         let (working, report) = collect_export_degradations(model, caps);
@@ -58,10 +57,10 @@ impl ExternalCodec for PnmlCodec {
             let ext = IdMap::sanitize_id("p", &place.name, place.id.index(), &mut used);
             id_map.insert_place(place.id, &ext);
             let marking = working.initial.tokens(place.id);
-            let label = if place.kind.label.is_empty() {
+            let label = if place.label.is_empty() {
                 &place.name
             } else {
-                &place.kind.label
+                &place.label
             };
             out.push_str(&format!("      <place id=\"{ext}\">\n"));
             out.push_str(&format!(
@@ -77,10 +76,10 @@ impl ExternalCodec for PnmlCodec {
         for transition in &working.net.transitions {
             let ext = IdMap::sanitize_id("t", &transition.name, transition.id.index(), &mut used);
             id_map.insert_transition(transition.id, &ext);
-            let label = if transition.kind.label.is_empty() {
+            let label = if transition.label.is_empty() {
                 &transition.name
             } else {
-                &transition.kind.label
+                &transition.label
             };
             out.push_str(&format!("      <transition id=\"{ext}\">\n"));
             out.push_str(&format!(

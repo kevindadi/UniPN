@@ -12,12 +12,12 @@ use crate::analysis::{
     ActionTransition, AnalysisConfig, ReachabilityGraph, TransitionSystem, explore_ts,
     find_deadlocks,
 };
-use crate::net::{ArcDir, Marking, PlaceId, TokenBag, TransitionId};
+use crate::net::{ArcDir, CapacityPolicy, Marking, NodeLabel, PlaceId, TokenBag, TransitionId};
 
 use super::backend::{BackendResult, BackendTraceStep, BackendVerdict, PnBackend, QuerySpec};
 use super::expr::{ConcreteVal, DataVal, Expr, GuardResult, Val, eval_expr, eval_guard};
 use super::hlpn::TokenPattern;
-use super::lpn::{CapacityPolicy, UniversalModel};
+use super::lpn::UniversalModel;
 use super::param::{TokenInit, value_matches_sort};
 use super::profile::{ApproximationKind, DegradationReport, ProfileFlag, UnipnProfile};
 use super::validate::ValidationError;
@@ -82,7 +82,9 @@ pub struct HigherOrderState {
 
 impl HigherOrderState {
     /// Construct the initial execution state from a concrete [`UniversalModel`].
-    pub fn from_model<PL, TL>(model: &UniversalModel<PL, TL>) -> Result<Self, HigherOrderError> {
+    pub fn from_model<PL, TL, PE, TE, AE>(
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+    ) -> Result<Self, HigherOrderError> {
         let marking = model
             .initial
             .to_token_bag_marking()
@@ -267,18 +269,18 @@ fn enumerate_subbags(
 
 /// Action-generic execution view over [`UniversalModel`] supporting P/T, DPN,
 /// and numeric/colored-token CPN semantics natively.
-pub struct HigherOrderNetView<'a, PL = String, TL = String> {
-    model: &'a UniversalModel<PL, TL>,
+pub struct HigherOrderNetView<'a, PL = String, TL = String, PE = (), TE = (), AE = ()> {
+    model: &'a UniversalModel<PL, TL, PE, TE, AE>,
     config: HigherOrderConfig,
     binding_cap_hit: Cell<bool>,
     unknown_guard_admitted: Cell<bool>,
     domain_widened_to_unknown: Cell<bool>,
 }
 
-impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
+impl<'a, PL, TL, PE, TE, AE> HigherOrderNetView<'a, PL, TL, PE, TE, AE> {
     /// Validate `model` and construct an executable higher-order view.
     pub fn new(
-        model: &'a UniversalModel<PL, TL>,
+        model: &'a UniversalModel<PL, TL, PE, TE, AE>,
         config: HigherOrderConfig,
     ) -> Result<Self, HigherOrderError> {
         model.validate().map_err(HigherOrderError::InvalidModel)?;
@@ -289,27 +291,25 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             return Err(HigherOrderError::UninstantiatedParameters);
         }
         for tr in &model.net.transitions {
-            if let Some(timing) = &tr.kind.timing
+            if let Some(timing) = &tr.timing
                 && timing.param_interval.as_ref().is_some_and(|pi| pi.has_params())
             {
                 return Err(HigherOrderError::UninstantiatedParameters);
             }
-            if let Some(data) = &tr.kind.data {
-                if data.has_params() {
-                    return Err(HigherOrderError::UninstantiatedParameters);
-                }
-                if data.guard.is_none() && data.guard_expr.is_some() {
-                    return Err(HigherOrderError::OpaqueExpression {
-                        detail: format!(
-                            "transition '{}' has opaque guard_expr without structured guard",
-                            tr.name
-                        ),
-                    });
-                }
+            if tr.has_data_params() {
+                return Err(HigherOrderError::UninstantiatedParameters);
+            }
+            if tr.guard.is_none() && tr.ext.guard_expr.is_some() {
+                return Err(HigherOrderError::OpaqueExpression {
+                    detail: format!(
+                        "transition '{}' has opaque guard_expr without structured guard",
+                        tr.name
+                    ),
+                });
             }
         }
         for (idx, arc) in model.net.arcs().iter().enumerate() {
-            if let Some(data) = &arc.kind.data {
+            if let Some(data) = &arc.inscription {
                 if data.has_params() {
                     return Err(HigherOrderError::UninstantiatedParameters);
                 }
@@ -373,8 +373,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
         let env = Self::overlay_env(vars, binding);
         let mut combined = GuardResult::True;
         if let Some(tr) = self.model.net.transition(transition)
-            && let Some(data) = &tr.kind.data
-            && let Some(guard) = &data.guard
+            && let Some(guard) = &tr.guard
         {
             match eval_guard(guard, &env) {
                 GuardResult::False => return GuardResult::False,
@@ -383,7 +382,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             }
         }
         for arc in self.model.net.arcs_for(transition) {
-            if let Some(data) = &arc.kind.data
+            if let Some(data) = &arc.inscription
                 && let Some(guard) = &data.guard
             {
                 match eval_guard(guard, &env) {
@@ -637,7 +636,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                 ArcDir::Read => false,
                 _ => continue,
             };
-            if let Some(data) = &arc.kind.data
+            if let Some(data) = &arc.inscription
                 && !data.input_patterns.is_empty()
             {
                 for (term_idx, term) in data.input_patterns.iter().enumerate() {
@@ -742,7 +741,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
         }
         let (cap, policy) = self.model.net.place(place).map_or(
             (None, CapacityPolicy::Reject),
-            |p| (p.kind.capacity, p.kind.capacity_policy),
+            |p| (p.capacity.limit, p.capacity.policy),
         );
         let current = bag.total_count();
         match policy {
@@ -826,7 +825,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             if p_idx >= next_marking.len() {
                 return None;
             }
-            if let Some(data) = &arc.kind.data
+            if let Some(data) = &arc.inscription
                 && !data.input_patterns.is_empty()
             {
                 for (term_idx, term) in data.input_patterns.iter().enumerate() {
@@ -959,7 +958,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                     if p_idx >= next_marking.len() {
                         return None;
                     }
-                    if let Some(data) = &arc.kind.data
+                    if let Some(data) = &arc.inscription
                         && !data.input_patterns.is_empty()
                     {
                         for (term_idx, term) in data.input_patterns.iter().enumerate() {
@@ -1058,7 +1057,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             if p_idx >= next_marking.len() {
                 return None;
             }
-            if let Some(data) = &arc.kind.data
+            if let Some(data) = &arc.inscription
                 && !data.output_terms.is_empty()
             {
                 for term in &data.output_terms {
@@ -1068,7 +1067,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                         .model
                         .net
                         .place(arc.place)
-                        .and_then(|p| p.kind.color_sort.as_ref())
+                        .and_then(|p| p.ext.color_sort.as_ref())
                         && !value_matches_sort(&val, sort)
                     {
                         return None;
@@ -1102,7 +1101,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
                     .model
                     .net
                     .place(to)
-                    .and_then(|p| p.kind.color_sort.as_ref())
+                    .and_then(|p| p.ext.color_sort.as_ref())
                     && !value_matches_sort(val, sort)
                 {
                     return None;
@@ -1124,8 +1123,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
         let mut next_vars = state.vars.clone();
         let mut pending_updates: Vec<(String, DataVal)> = Vec::new();
         if let Some(tr) = self.model.net.transition(transition)
-            && let Some(data) = &tr.kind.data
-            && let Some(upd) = &data.update
+            && let Some(upd) = &tr.update
         {
             for (k, expr) in upd {
                 let val = DataVal::from_scalar_val(&eval_expr(expr, &env));
@@ -1133,7 +1131,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             }
         }
         for arc in self.model.net.arcs_for(transition) {
-            if let Some(data) = &arc.kind.data
+            if let Some(data) = &arc.inscription
                 && let Some(upd) = &data.update
             {
                 for (k, expr) in upd {
@@ -1147,7 +1145,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
             next_vars.insert(name, checked);
         }
         for arc in self.model.net.arcs_for(transition) {
-            if let Some(data) = &arc.kind.data {
+            if let Some(data) = &arc.inscription {
                 for name in &data.drop_vars {
                     next_vars.remove(name);
                 }
@@ -1168,7 +1166,7 @@ impl<'a, PL, TL> HigherOrderNetView<'a, PL, TL> {
     }
 }
 
-impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
+impl<PL, TL, PE, TE, AE> TransitionSystem for HigherOrderNetView<'_, PL, TL, PE, TE, AE> {
     type State = HigherOrderState;
     type Action = FiredMode;
 
@@ -1208,7 +1206,7 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
             }
 
             if self.config.enforce_priority {
-                let prio = transition.kind.priority;
+                let prio = transition.priority;
                 match best_priority {
                     None => {
                         best_priority = Some(prio);
@@ -1237,7 +1235,9 @@ impl<PL, TL> TransitionSystem for HigherOrderNetView<'_, PL, TL> {
     }
 }
 
-impl<PL, TL> crate::analysis::ObservableTransitionSystem for HigherOrderNetView<'_, PL, TL> {
+impl<PL, TL, PE, TE, AE> crate::analysis::ObservableTransitionSystem
+    for HigherOrderNetView<'_, PL, TL, PE, TE, AE>
+{
     type Event = crate::analysis::StepDiagnostic;
 
     fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
@@ -1290,7 +1290,7 @@ pub(crate) fn apply_ho_diagnostics(
     }
 }
 
-impl<PL, TL> UniversalModel<PL, TL> {
+impl<PL, TL, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE> {
     /// Explore this model directly with P/T, DPN, and numeric-token CPN semantics.
     pub fn explore_higher_order(
         &self,
@@ -1322,18 +1322,32 @@ impl BuiltinHigherOrderBackend {
         Self { analysis, ho }
     }
 
-    /// Verify `query` on any custom-labeled [`UniversalModel<PL, TL>`] directly
-    /// without erasing domain label payloads.
-    pub fn verify_model<PL: Clone, TL: Clone>(
+    /// Verify `query` on any custom-labeled/extended [`UniversalModel`] directly
+    /// without erasing domain payloads, treating any blocked state as a deadlock.
+    pub fn verify_model<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
     ) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
+    }
+
+    /// Verify `query` on any custom-labeled/extended [`UniversalModel`] using a
+    /// caller-supplied deadlock predicate evaluated on blocked states.
+    pub fn verify_with_deadlock<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
+        &self,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+        query: &QuerySpec,
+        is_deadlock: impl Fn(&HigherOrderState) -> bool,
+    ) -> BackendResult {
+        self.verify_generic(model, query, is_deadlock)
     }
 }
 
-fn format_mode<PL, TL>(model: &UniversalModel<PL, TL>, mode: &FiredMode) -> BackendTraceStep {
+fn format_mode<PL, TL, PE, TE, AE>(
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
+    mode: &FiredMode,
+) -> BackendTraceStep {
     let base = model
         .net
         .transition(mode.transition)
@@ -1358,13 +1372,14 @@ fn format_mode<PL, TL>(model: &UniversalModel<PL, TL>, mode: &FiredMode) -> Back
     }
 }
 
-fn evaluate_higher_order_query<S, PL, TL>(
+fn evaluate_higher_order_query<S, PL, TL, PE, TE, AE>(
     backend_id: &'static str,
-    model: &UniversalModel<PL, TL>,
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
     graph: &ReachabilityGraph<S, FiredMode>,
     degradations: DegradationReport,
     query: &QuerySpec,
     state_of: impl Fn(&S) -> &HigherOrderState,
+    is_deadlock: impl Fn(&HigherOrderState) -> bool,
 ) -> BackendResult {
     let overall = degradations.overall_kind();
     let semantics_preserved =
@@ -1383,7 +1398,7 @@ fn evaluate_higher_order_query<S, PL, TL>(
                     summary: "deadlock check inconclusive under non-exact abstraction".to_string(),
                 };
             }
-            let deadlocks = find_deadlocks(graph, |s| model.net.is_deadlock(&state_of(s).marking));
+            let deadlocks = find_deadlocks(graph, |s| is_deadlock(state_of(s)));
             if let Some(&first_dead) = deadlocks.first() {
                 let witness = graph
                     .trace_to(first_dead)
@@ -1551,28 +1566,29 @@ impl PnBackend for BuiltinHigherOrderBackend {
     }
 
     fn verify(&self, model: &UniversalModel, query: &QuerySpec) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
     }
 
-    fn verify_labeled<PL: Clone + super::lpn::NodeLabel, TL: Clone + super::lpn::NodeLabel>(
+    fn verify_labeled<PL: Clone + NodeLabel, TL: Clone + NodeLabel, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
     ) -> BackendResult {
-        self.verify_generic(model, query)
+        self.verify_generic(model, query, |_| true)
     }
 }
 
 impl BuiltinHigherOrderBackend {
-    fn verify_generic<PL: Clone, TL: Clone>(
+    fn verify_generic<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         query: &QuerySpec,
+        is_deadlock: impl Fn(&HigherOrderState) -> bool,
     ) -> BackendResult {
         #[cfg(feature = "timed")]
         {
             let has_time = model.profiles.has_timing()
-                || model.net.transitions.iter().any(|t| t.kind.timing.is_some());
+                || model.net.transitions.iter().any(|t| t.timing.is_some());
             if has_time {
                 let mut degradations = model.degradations.clone();
                 let (no_stoch, stoch_deg) = model.forget_stochastic();
@@ -1582,8 +1598,7 @@ impl BuiltinHigherOrderBackend {
 
                 let has_arc_time = working.profiles.contains(ProfileFlag::ArcTime)
                     || working.net.arcs().iter().any(|arc| {
-                        arc.kind
-                            .timing
+                        arc.timing
                             .as_ref()
                             .is_some_and(|at| at.age_interval.is_some())
                     });
@@ -1597,8 +1612,7 @@ impl BuiltinHigherOrderBackend {
                 }
 
                 let has_non_enabling = working.net.transitions.iter().any(|t| {
-                    t.kind
-                        .timing
+                    t.timing
                         .as_ref()
                         .is_some_and(|ts| ts.policy != super::gtspn::ClockPolicy::EnablingMemory)
                 });
@@ -1615,21 +1629,7 @@ impl BuiltinHigherOrderBackend {
                     .net
                     .transitions
                     .iter()
-                    .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.core.is_some()))
-                {
-                    degradations.record(
-                        self.backend_id(),
-                        None,
-                        ApproximationKind::Incomplete,
-                        "core bindings cannot be represented in timed higher-order SCG",
-                    );
-                }
-
-                if working
-                    .net
-                    .transitions
-                    .iter()
-                    .any(|t| t.kind.timing.as_ref().is_some_and(|ts| ts.urgent))
+                    .any(|t| t.timing.as_ref().is_some_and(|ts| ts.urgent))
                 {
                     degradations.record(
                         self.backend_id(),
@@ -1693,6 +1693,7 @@ impl BuiltinHigherOrderBackend {
                     degradations,
                     query,
                     |sc| &sc.state,
+                    is_deadlock,
                 );
             }
         }
@@ -1754,6 +1755,7 @@ impl BuiltinHigherOrderBackend {
             degradations,
             query,
             |s| s,
+            is_deadlock,
         )
     }
 }

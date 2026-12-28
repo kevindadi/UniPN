@@ -180,7 +180,6 @@ impl ExternalCodec for OrisCodec {
             stochastic: true,
             age_memory: true,
             resampling: true,
-            core: false,
             urgent: false,
         };
         let (working, report) = collect_export_degradations(model, caps);
@@ -193,10 +192,10 @@ impl ExternalCodec for OrisCodec {
         for place in &working.net.places {
             let ext = IdMap::sanitize_id("p", &place.name, place.id.index(), &mut used);
             id_map.insert_place(place.id, &ext);
-            let label = if place.kind.label.is_empty() {
+            let label = if place.label.is_empty() {
                 &place.name
             } else {
-                &place.kind.label
+                &place.label
             };
             let marking = working.initial.tokens(place.id);
             out.push_str(&format!(
@@ -208,12 +207,12 @@ impl ExternalCodec for OrisCodec {
         for transition in &working.net.transitions {
             let ext = IdMap::sanitize_id("t", &transition.name, transition.id.index(), &mut used);
             id_map.insert_transition(transition.id, &ext);
-            let label = if transition.kind.label.is_empty() {
+            let label = if transition.label.is_empty() {
                 &transition.name
             } else {
-                &transition.kind.label
+                &transition.label
             };
-            let (interval, policy, dist) = match &transition.kind.timing {
+            let (interval, policy, dist) = match &transition.timing {
                 Some(ts) => {
                     ts.validate().map_err(|e| CodecError::InvalidModel {
                         detail: format!(
@@ -238,7 +237,7 @@ impl ExternalCodec for OrisCodec {
                 out.push_str(&format!(
                     "  <transition id=\"{ext}\" label=\"{}\" priority=\"{}\" policy=\"{policy_str}\" eft=\"{}\" lft=\"{lft}\" eft_open=\"{}\" lft_open=\"{lft_open}\">\n",
                     xml_escape(label),
-                    transition.kind.priority,
+                    transition.priority,
                     interval.lower,
                     interval.lower_open
                 ));
@@ -248,7 +247,7 @@ impl ExternalCodec for OrisCodec {
                 out.push_str(&format!(
                     "  <transition id=\"{ext}\" label=\"{}\" priority=\"{}\" policy=\"{policy_str}\" eft=\"{}\" lft=\"{lft}\" eft_open=\"{}\" lft_open=\"{lft_open}\"/>\n",
                     xml_escape(label),
-                    transition.kind.priority,
+                    transition.priority,
                     interval.lower,
                     interval.lower_open
                 ));
@@ -410,7 +409,7 @@ impl ExternalCodec for OrisCodec {
             }
             let tid = builder.add_timed_transition(ext, label, timing);
             if let Some(prio) = explicit_priority {
-                builder.net_mut().transitions[tid.index()].kind.priority = prio;
+                builder.net_mut().transitions[tid.index()].priority = prio;
             }
             id_map.insert_transition(tid, ext);
         }

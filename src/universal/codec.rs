@@ -11,27 +11,61 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{PlaceId, TransitionId};
+use crate::net::{NodeLabel, PlaceId, TransitionId};
 
-use super::lpn::{NodeLabel, UniversalModel};
+use super::lpn::UniversalModel;
 use super::profile::{DegradationReport, UnipnProfile};
 
 /// Schema identifier carried by [`UnipnJsonEnvelope`].
-pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/2";
+pub const UNIPN_MODEL_SCHEMA: &str = "unipn-model/3";
 
 /// Schema identifier carried by [`UnipnReportEnvelope`].
 pub const UNIPN_REPORT_SCHEMA: &str = "unipn-report/1";
 
-/// Versioned JSON interchange envelope wrapping a [`UniversalModel<PL, TL>`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct UnipnJsonEnvelope<PL = String, TL = String> {
+/// Versioned JSON interchange envelope wrapping a [`UniversalModel<PL, TL, PE, TE, AE>`].
+#[derive(Serialize, Deserialize)]
+#[serde(bound(
+    serialize = "PL: Serialize, TL: Serialize, PE: Serialize, TE: Serialize, AE: Serialize",
+    deserialize = "PL: Deserialize<'de>, TL: Deserialize<'de>, PE: Deserialize<'de>, TE: Deserialize<'de>, AE: Deserialize<'de>",
+))]
+pub struct UnipnJsonEnvelope<PL = String, TL = String, PE = (), TE = (), AE = ()> {
     pub schema: String,
-    pub model: UniversalModel<PL, TL>,
+    pub model: UniversalModel<PL, TL, PE, TE, AE>,
 }
 
-impl<PL, TL> UnipnJsonEnvelope<PL, TL> {
+impl<PL: Clone, TL: Clone, PE: Clone, TE: Clone, AE: Clone> Clone
+    for UnipnJsonEnvelope<PL, TL, PE, TE, AE>
+{
+    fn clone(&self) -> Self {
+        Self {
+            schema: self.schema.clone(),
+            model: self.model.clone(),
+        }
+    }
+}
+
+impl<PL: fmt::Debug, TL: fmt::Debug, PE: fmt::Debug, TE: fmt::Debug, AE: fmt::Debug> fmt::Debug
+    for UnipnJsonEnvelope<PL, TL, PE, TE, AE>
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnipnJsonEnvelope")
+            .field("schema", &self.schema)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl<PL: PartialEq, TL: PartialEq, PE: PartialEq, TE: PartialEq, AE: PartialEq> PartialEq
+    for UnipnJsonEnvelope<PL, TL, PE, TE, AE>
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.schema == other.schema && self.model == other.model
+    }
+}
+
+impl<PL, TL, PE, TE, AE> UnipnJsonEnvelope<PL, TL, PE, TE, AE> {
     /// Wrap `model` with [`UNIPN_MODEL_SCHEMA`].
-    pub fn new(model: UniversalModel<PL, TL>) -> Self {
+    pub fn new(model: UniversalModel<PL, TL, PE, TE, AE>) -> Self {
         Self {
             schema: UNIPN_MODEL_SCHEMA.to_string(),
             model,
@@ -193,12 +227,12 @@ pub trait ExternalCodec {
     /// [`DegradationReport`].
     fn export(&self, model: &UniversalModel) -> Result<(String, IdMap, DegradationReport), CodecError>;
 
-    /// Serialize a custom-labeled [`UniversalModel<PL, TL>`]. Defaults to
-    /// projecting labels via [`UniversalModel::erase_labels`]; codecs such as
-    /// `JsonCodec` can preserve typed payloads directly.
-    fn export_labeled<PL: NodeLabel, TL: NodeLabel>(
+    /// Serialize a custom-labeled/extended [`UniversalModel<PL, TL, PE, TE, AE>`].
+    /// Defaults to projecting labels via [`UniversalModel::erase_labels`];
+    /// codecs such as `JsonCodec` can preserve typed payloads directly.
+    fn export_labeled<PL: NodeLabel, TL: NodeLabel, PE, TE, AE>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
     ) -> Result<(String, IdMap, DegradationReport), CodecError>
     where
         Self: Sized,

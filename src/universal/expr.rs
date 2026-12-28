@@ -422,6 +422,61 @@ impl GuardResult {
     }
 }
 
+impl crate::net::GuardVerdict for GuardResult {
+    #[inline]
+    fn is_satisfied(self) -> bool {
+        self.is_not_false()
+    }
+}
+
+/// Evaluation context passed to [`BoolExpr`] through [`GuardPredicate`](crate::net::GuardPredicate).
+#[derive(Clone, Copy, Debug)]
+pub struct EvalContext<'a> {
+    pub vars: &'a BTreeMap<String, Val>,
+    pub params: Option<&'a BTreeMap<String, Val>>,
+}
+
+impl<'a> EvalContext<'a> {
+    /// Construct a context carrying only runtime variables.
+    pub fn vars(vars: &'a BTreeMap<String, Val>) -> Self {
+        Self { vars, params: None }
+    }
+
+    /// Construct a context carrying runtime variables and symbolic parameter bindings.
+    pub fn with_params(vars: &'a BTreeMap<String, Val>, params: &'a BTreeMap<String, Val>) -> Self {
+        Self {
+            vars,
+            params: Some(params),
+        }
+    }
+}
+
+impl crate::net::GuardPredicate<EvalContext<'_>> for BoolExpr {
+    type Output = GuardResult;
+
+    fn evaluate(&self, ctx: &EvalContext<'_>) -> GuardResult {
+        match ctx.params {
+            Some(params) => eval_guard_with_params(self, ctx.vars, params),
+            None => eval_guard(self, ctx.vars),
+        }
+    }
+}
+
+impl crate::net::StateUpdater<BTreeMap<String, Val>> for VarUpdate {
+    type Error = std::convert::Infallible;
+
+    fn apply(&self, ctx: &mut BTreeMap<String, Val>) -> Result<(), Self::Error> {
+        let updates: Vec<(String, Val)> = self
+            .iter()
+            .map(|(k, expr)| (k.clone(), eval_expr(expr, ctx)))
+            .collect();
+        for (k, v) in updates {
+            ctx.insert(k, v);
+        }
+        Ok(())
+    }
+}
+
 /// Evaluate a value expression against a variable store and parameter valuation.
 pub fn eval_expr_with_params(
     expr: &Expr,

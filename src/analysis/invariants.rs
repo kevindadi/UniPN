@@ -63,8 +63,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::net::{
-    ArcDir, CountMarkingView, Incidence, Marking, Net, Place, PlaceCapacity, PlaceId, PlaceTokens,
-    TransitionId,
+    ArcDir, CountMarkingView, Incidence, Marking, Net, NetSchema, Place, PlaceCapacity, PlaceId,
+    PlaceTokens, TransitionId,
 };
 use crate::universal::{Expr, Op, TokenInit};
 
@@ -215,8 +215,8 @@ impl fmt::Display for SemiflowError {
 impl std::error::Error for SemiflowError {}
 
 /// The minimal-support P-semiflows of `net`.
-pub fn p_semiflows<PK, TK, AK>(
-    net: &Net<PK, TK, AK>,
+pub fn p_semiflows<S: NetSchema>(
+    net: &Net<S>,
     limits: FarkasLimits,
 ) -> Result<Vec<PSemiflow>, SemiflowError> {
     p_semiflows_within(net, |_| true, limits)
@@ -224,17 +224,9 @@ pub fn p_semiflows<PK, TK, AK>(
 
 /// The minimal-support P-semiflows whose support lies inside the places `keep`
 /// accepts.
-///
-/// These are semiflows of the whole net — `yᵀ·C = 0` over *every* transition —
-/// that happen to be zero outside the selection. Selecting by label asks which
-/// conservation laws live among one class of places: on a P/T net, keeping the
-/// `Resource` places and the `BasicBlock` control points (leaving out function
-/// starts and ends) finds, for each lock, the law "the lock plus the control
-/// points that hold it is constant", without the per-thread laws that mention
-/// every control place.
-pub fn p_semiflows_within<PK, TK, AK>(
-    net: &Net<PK, TK, AK>,
-    keep: impl Fn(&Place<PK>) -> bool,
+pub fn p_semiflows_within<S: NetSchema>(
+    net: &Net<S>,
+    keep: impl Fn(&Place<S>) -> bool,
     limits: FarkasLimits,
 ) -> Result<Vec<PSemiflow>, SemiflowError> {
     let incidence = Incidence::of(net);
@@ -264,8 +256,8 @@ pub fn p_semiflows_within<PK, TK, AK>(
 
 /// The minimal-support T-semiflows of `net`. See the module docs for what they
 /// do and do not say about behavior.
-pub fn t_semiflows<PK, TK, AK>(
-    net: &Net<PK, TK, AK>,
+pub fn t_semiflows<S: NetSchema>(
+    net: &Net<S>,
     limits: FarkasLimits,
 ) -> Result<Vec<TSemiflow>, SemiflowError> {
     let incidence = Incidence::of(net);
@@ -319,11 +311,14 @@ pub enum InvariantStatus {
 /// Note: Layer 0 inspects `arc.weight` only. For [`UniversalModel`](crate::universal::UniversalModel)
 /// instances that may carry colored/dynamic arc terms, call
 /// [`UniversalModel::p_invariant_status`](crate::universal::UniversalModel::p_invariant_status).
-pub fn p_invariant_status<PK: PlaceCapacity, TK, AK, T: PlaceTokens>(
-    net: &Net<PK, TK, AK>,
+pub fn p_invariant_status<S: NetSchema, T: PlaceTokens>(
+    net: &Net<S>,
     semiflow: &PSemiflow,
     initial: &Marking<T>,
-) -> InvariantStatus {
+) -> InvariantStatus
+where
+    S::Capacity: PlaceCapacity,
+{
     let mut reset: Vec<PlaceId> = semiflow
         .support()
         .filter(|&p| net.arcs_at(p).any(|a| a.direction == ArcDir::Reset))

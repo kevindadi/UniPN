@@ -1,33 +1,41 @@
-//! Versioned lossless `unipn-model/2` JSON codec (enabled by feature `json`).
+//! Versioned lossless `unipn-model/3` JSON codec (enabled by feature `json`).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::net::NodeLabel;
+
 use super::super::codec::{CodecError, ExternalCodec, IdMap, UNIPN_MODEL_SCHEMA, UnipnJsonEnvelope};
-use super::super::lpn::{NodeLabel, UniversalModel};
+use super::super::lpn::UniversalModel;
 use super::super::profile::{DegradationReport, ProfileFlag, UnipnProfile};
 
-/// Lossless JSON codec serializing [`UnipnJsonEnvelope`] (`unipn-model/2`).
+/// Lossless JSON codec serializing [`UnipnJsonEnvelope`] (`unipn-model/3`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonCodec;
 
 #[derive(Serialize)]
-struct UnipnJsonEnvelopeRef<'a, PL, TL> {
+#[serde(bound(
+    serialize = "PL: Serialize, TL: Serialize, PE: Serialize, TE: Serialize, AE: Serialize",
+))]
+struct UnipnJsonEnvelopeRef<'a, PL, TL, PE, TE, AE> {
     schema: &'static str,
-    model: &'a UniversalModel<PL, TL>,
+    model: &'a UniversalModel<PL, TL, PE, TE, AE>,
 }
 
 impl JsonCodec {
-    /// Losslessly export a strongly-typed [`UniversalModel<PL, TL>`] without
-    /// erasing domain label payloads.
-    pub fn export_typed<PL, TL>(
+    /// Losslessly export a strongly-typed [`UniversalModel`] without erasing
+    /// domain labels or custom extensions.
+    pub fn export_typed<PL, TL, PE, TE, AE>(
         &self,
-        model: &UniversalModel<PL, TL>,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
     ) -> Result<(String, IdMap, DegradationReport), CodecError>
     where
         PL: Serialize + NodeLabel,
         TL: Serialize + NodeLabel,
+        PE: Serialize,
+        TE: Serialize,
+        AE: Serialize,
     {
         model.validate().map_err(|err| CodecError::InvalidModel {
             detail: err.to_string(),
@@ -45,16 +53,20 @@ impl JsonCodec {
         Ok((encoded, id_map, DegradationReport::new()))
     }
 
-    /// Losslessly import a strongly-typed [`UniversalModel<PL, TL>`] from JSON.
-    pub fn import_typed<PL, TL>(
+    /// Losslessly import a strongly-typed [`UniversalModel`] from JSON.
+    #[allow(clippy::type_complexity)]
+    pub fn import_typed<PL, TL, PE, TE, AE>(
         &self,
         input: &str,
-    ) -> Result<(UniversalModel<PL, TL>, IdMap, DegradationReport), CodecError>
+    ) -> Result<(UniversalModel<PL, TL, PE, TE, AE>, IdMap, DegradationReport), CodecError>
     where
         PL: for<'de> Deserialize<'de> + NodeLabel,
         TL: for<'de> Deserialize<'de> + NodeLabel,
+        PE: for<'de> Deserialize<'de>,
+        TE: for<'de> Deserialize<'de>,
+        AE: for<'de> Deserialize<'de>,
     {
-        let envelope: UnipnJsonEnvelope<PL, TL> =
+        let envelope: UnipnJsonEnvelope<PL, TL, PE, TE, AE> =
             serde_json::from_str(input).map_err(|err| CodecError::ParseError {
                 format: "json",
                 detail: err.to_string(),
@@ -80,7 +92,7 @@ impl JsonCodec {
     }
 }
 
-fn build_json_id_map<PL, TL>(model: &UniversalModel<PL, TL>) -> IdMap {
+fn build_json_id_map<PL, TL, PE, TE, AE>(model: &UniversalModel<PL, TL, PE, TE, AE>) -> IdMap {
     let mut id_map = IdMap::new();
     let mut used_places = BTreeSet::new();
     for place in &model.net.places {

@@ -1,51 +1,90 @@
-//! Labels: the classification a node's kind carries, as a question any analysis
-//! can ask.
+//! Generic node labels and labeling traits.
 //!
-//! In this crate a *labeled net* is a net whose places and transitions are
-//! classified — P/T's places are `Control(..)` or `Resource`, its transitions a
-//! `TransitionType`; the CVN's carry a `ResourceType` and a `TransitionKind`.
-//! That classification has always lived in the kind payload, so the model never
-//! lacked labels. What it lacked was a way to *ask* for them without either
-//! knowing the frontend's types or going through [`PlaceRole`] /
-//! [`TransitionRole`], which are a fixed, concurrency-specific reading of those
-//! labels ("is this a resource", "is this an acquire").
-//!
-//! The answer has two halves.
-//!
-//! - **Labeling functions are the mechanism.** The label-level analyses in
-//!   [`analysis::labels`](crate::analysis::labels) take a closure from a node to
-//!   its labels — any `IntoIterator`, so one label is `Some(l)`, none is
-//!   `None`, and several are a `Vec` or a set. The caller decides the
-//!   granularity: the whole kind, just its variant, a field, a tag parsed out of
-//!   a name. Labels are typically an enum or a `String`, but nothing here
-//!   assumes either.
-//! - **[`Labeled`] is the default.** A kind that has an obvious classification
-//!   says what it is, and [`canonical`] turns that into a labeling function, so
-//!   the common call needs no closure at all.
-//!
-//! `Labeled` returns a *reference* into the kind: the label is the
-//! classification the kind already stores, not something computed from it.
-//! Anything computed — a coarser grouping, a set of tags — is a labeling
-//! function. That keeps the trait from growing a parallel "tag" enum per
-//! frontend, which would be the same classification written twice.
-//!
-//! [`PlaceRole`]: crate::net::PlaceRole
-//! [`TransitionRole`]: crate::net::TransitionRole
+//! [`NodeLabel`] describes a label type that distinguishes silent/unlabeled
+//! entries from observable ones and renders a human-readable string for
+//! external format codecs. [`Labeled`] exposes a node's canonical label
+//! reference so label-level analyses in [`analysis::labels`](crate::analysis::labels)
+//! work uniformly across any [`NetSchema`].
 
-use crate::net::{Place, PlaceClass, Transition};
+use std::borrow::Cow;
 
-/// A kind (or node) whose classification is the label.
+use crate::net::{NetSchema, Place, Transition};
+
+/// Domain-generic label carried by a place or transition.
 ///
-/// One trait for places and transitions alike: a type is used as one or the
-/// other, and `String` is a perfectly good label for both.
+/// The default label type in [`UniversalModel`](crate::universal::UniversalModel)
+/// is [`String`], while custom [`NetSchema`] instantiations can store arbitrary
+/// strongly-typed enums or structs.
+pub trait NodeLabel {
+    /// Returns `true` when this label represents an unlabeled place or a silent
+    /// (`tau`) transition.
+    fn is_silent(&self) -> bool;
+
+    /// Human-readable text used by external format codecs (PNML, Tina, LoLA, ...).
+    fn display_label(&self) -> Cow<'_, str>;
+}
+
+impl NodeLabel for String {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.as_str())
+    }
+}
+
+impl NodeLabel for str {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl NodeLabel for &str {
+    fn is_silent(&self) -> bool {
+        self.is_empty()
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl NodeLabel for () {
+    fn is_silent(&self) -> bool {
+        true
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+}
+
+impl<T: NodeLabel> NodeLabel for Option<T> {
+    fn is_silent(&self) -> bool {
+        self.as_ref().is_none_or(NodeLabel::is_silent)
+    }
+
+    fn display_label(&self) -> Cow<'_, str> {
+        match self {
+            Some(inner) => inner.display_label(),
+            None => Cow::Borrowed(""),
+        }
+    }
+}
+
+/// A node or payload exposing its canonical classification label.
 pub trait Labeled {
     type Label;
 
-    /// The label this kind already carries.
+    /// Borrow the label this node carries.
     fn label(&self) -> &Self::Label;
 }
 
-/// A string label is its own label — the common case for nets read from a file.
 impl Labeled for String {
     type Label = String;
 
@@ -54,38 +93,25 @@ impl Labeled for String {
     }
 }
 
-/// The shared place classification is itself the label, payload included; a
-/// caller who wants only control-versus-resource coarsens it in a closure.
-impl<R> Labeled for PlaceClass<R> {
-    type Label = Self;
+impl<S: NetSchema> Labeled for Place<S> {
+    type Label = S::PlaceLabel;
 
-    fn label(&self) -> &Self {
-        self
+    fn label(&self) -> &S::PlaceLabel {
+        &self.label
     }
 }
 
-/// A node is labeled by its kind, so analyses that are handed whole nodes can
-/// use the kind's canonical label without unwrapping.
-impl<K: Labeled> Labeled for Place<K> {
-    type Label = K::Label;
+impl<S: NetSchema> Labeled for Transition<S> {
+    type Label = S::TransitionLabel;
 
-    fn label(&self) -> &K::Label {
-        self.kind.label()
+    fn label(&self) -> &S::TransitionLabel {
+        &self.label
     }
 }
 
-impl<K: Labeled> Labeled for Transition<K> {
-    type Label = K::Label;
-
-    fn label(&self) -> &K::Label {
-        self.kind.label()
-    }
-}
-
-/// The canonical labeling as a labeling function: exactly one label per node,
-/// the one its kind carries.
+/// The canonical labeling as a labeling function: exactly one label per node.
 ///
-/// Pass it where an analysis wants a labeling function:
+/// Pass it where an analysis expects a labeling function:
 /// `partition_places(&net, canonical)`.
 pub fn canonical<N: Labeled>(node: &N) -> Option<N::Label>
 where

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::analysis::{ActionTransition, ReachabilityGraph, StateGraph};
-use crate::net::{Marking, Net, Place, PlaceId, Transition, TransitionId};
+use crate::net::{Marking, Net, NetSchema, Place, PlaceId, Transition, TransitionId};
 
 /// Group items by label, in order of first appearance.
 fn group<L, Id, I>(items: impl Iterator<Item = (Id, I)>) -> Vec<(L, Vec<Id>)>
@@ -51,9 +51,9 @@ where
 }
 
 /// The places carrying each label.
-pub fn partition_places<PK, TK, AK, L, I>(
-    net: &Net<PK, TK, AK>,
-    labels: impl Fn(&Place<PK>) -> I,
+pub fn partition_places<S: NetSchema, L, I>(
+    net: &Net<S>,
+    labels: impl Fn(&Place<S>) -> I,
 ) -> Vec<(L, Vec<PlaceId>)>
 where
     L: Clone + Eq + Hash,
@@ -63,9 +63,9 @@ where
 }
 
 /// The transitions carrying each label.
-pub fn partition_transitions<PK, TK, AK, L, I>(
-    net: &Net<PK, TK, AK>,
-    labels: impl Fn(&Transition<TK>) -> I,
+pub fn partition_transitions<S: NetSchema, L, I>(
+    net: &Net<S>,
+    labels: impl Fn(&Transition<S>) -> I,
 ) -> Vec<(L, Vec<TransitionId>)>
 where
     L: Clone + Eq + Hash,
@@ -76,18 +76,10 @@ where
 
 /// The labels none of whose transitions fired on any edge of `graph`, each
 /// with its members.
-///
-/// The label-level counterpart of
-/// [`unfired_transitions`](crate::analysis::unfired_transitions): with the
-/// canonical labeling it answers "which *kinds* of operation never happen",
-/// and with a grouping labeling it answers "which groups are entirely dead".
-///
-/// On a truncated graph a label can look dead only because the exploration
-/// stopped before reaching it; check [`ReachabilityGraph::truncated`].
-pub fn unfired_labels<PK, TK, AK, S, A, L, I>(
-    net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S, A>,
-    labels: impl Fn(&Transition<TK>) -> I,
+pub fn unfired_labels<S: NetSchema, St, A, L, I>(
+    net: &Net<S>,
+    graph: &ReachabilityGraph<St, A>,
+    labels: impl Fn(&Transition<S>) -> I,
 ) -> Vec<(L, Vec<TransitionId>)>
 where
     A: ActionTransition,
@@ -102,10 +94,10 @@ where
 }
 
 /// Generic counterpart of [`unfired_labels`] operating on any [`StateGraph`].
-pub fn unfired_labels_in<PK, TK, AK, G, L, I>(
-    net: &Net<PK, TK, AK>,
+pub fn unfired_labels_in<S: NetSchema, G, L, I>(
+    net: &Net<S>,
     graph: &G,
-    labels: impl Fn(&Transition<TK>) -> I,
+    labels: impl Fn(&Transition<S>) -> I,
 ) -> Vec<(L, Vec<TransitionId>)>
 where
     G: StateGraph,
@@ -133,7 +125,7 @@ pub struct PlaceLabeling<L> {
 }
 
 impl<L: Clone + Eq + Hash> PlaceLabeling<L> {
-    pub fn new<PK, TK, AK, I>(net: &Net<PK, TK, AK>, labels: impl Fn(&Place<PK>) -> I) -> Self
+    pub fn new<S: NetSchema, I>(net: &Net<S>, labels: impl Fn(&Place<S>) -> I) -> Self
     where
         I: IntoIterator<Item = L>,
     {
@@ -217,14 +209,14 @@ impl<L: Eq + Hash> LabelCounts<'_, L> {
 /// firing sequence. Works for any state that exposes a marking, so for P/T,
 /// labeled, and CVN graphs alike. Over a truncated graph an empty answer
 /// proves nothing.
-pub fn states_where<PK, TK, AK, S, A, L, I>(
-    net: &Net<PK, TK, AK>,
-    graph: &ReachabilityGraph<S, A>,
-    labels: impl Fn(&Place<PK>) -> I,
+pub fn states_where<S: NetSchema, St, A, L, I>(
+    net: &Net<S>,
+    graph: &ReachabilityGraph<St, A>,
+    labels: impl Fn(&Place<S>) -> I,
     predicate: impl Fn(&LabelCounts<'_, L>) -> bool,
 ) -> Vec<usize>
 where
-    S: AsRef<Marking>,
+    St: AsRef<Marking>,
     L: Clone + Eq + Hash,
     I: IntoIterator<Item = L>,
 {

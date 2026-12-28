@@ -3,8 +3,7 @@
 //! Stochastic Petri nets share the structural timing model of timed Petri nets:
 //! every valid firing delay [`Distribution`] induces a non-negative real
 //! support interval (`support()`), while adding optional memory/stopwatch
-//! policies ([`ClockPolicy`]), core bindings, urgency, and arc age intervals
-//! ([`ArcTiming`]).
+//! policies ([`ClockPolicy`]), urgency, and arc age intervals ([`ArcTiming`]).
 //!
 //! Integer endpoints follow [`Interval`]. When a continuous
 //! distribution has fractional finite endpoints (`Deterministic` or `Uniform`),
@@ -210,9 +209,6 @@ pub struct TimingSpec {
     /// Optional symbolic parametric firing interval (instantiated via `UniversalModel::instantiate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_interval: Option<ParamInterval>,
-    /// Optional processor/core binding (PTPN).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub core: Option<i32>,
     /// Clock memory / stopwatch policy.
     #[serde(default)]
     pub policy: ClockPolicy,
@@ -230,7 +226,6 @@ impl TimingSpec {
         Self {
             interval,
             param_interval: None,
-            core: None,
             policy: ClockPolicy::EnablingMemory,
             urgent: false,
             distribution: None,
@@ -248,7 +243,6 @@ impl TimingSpec {
             Self {
                 interval,
                 param_interval: None,
-                core: None,
                 policy: ClockPolicy::EnablingMemory,
                 urgent: false,
                 distribution: Some(distribution),
@@ -260,12 +254,6 @@ impl TimingSpec {
     /// Attach a symbolic parametric firing interval.
     pub fn with_param_interval(mut self, interval: ParamInterval) -> Self {
         self.param_interval = Some(interval);
-        self
-    }
-
-    /// Set the optional core binding (PTPN).
-    pub fn with_core(mut self, core: Option<i32>) -> Self {
-        self.core = core;
         self
     }
 
@@ -303,6 +291,21 @@ impl TimingSpec {
     pub fn with_distribution(mut self, distribution: Distribution) -> Self {
         self.distribution = Some(distribution);
         self
+    }
+}
+
+impl crate::net::TransitionTiming<u64> for TimingSpec {
+    #[inline]
+    fn firing_interval(&self) -> Interval<u64> {
+        self.interval
+    }
+}
+
+impl crate::net::TransitionTiming<u64> for Option<TimingSpec> {
+    #[inline]
+    fn firing_interval(&self) -> Interval<u64> {
+        self.as_ref()
+            .map_or_else(|| Interval::unbounded(0), |ts| ts.interval)
     }
 }
 

@@ -13,34 +13,33 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
 
-/// Independence & visibility summary for one enabled transition at a state.
+/// Independence & visibility summary for one enabled action at a state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PorActionSig {
-    /// Owning thread id, if any (`None` for global/environment steps).
-    pub thread: Option<u32>,
-    /// True when the action only mutates thread-local state (frame/PC/locals)
-    /// and cannot read, write, acquire, release, notify, or spawn shared state.
+    /// Owning actor id, if any (`None` for global/environment steps).
+    pub actor: Option<u32>,
+    /// True when the action only mutates actor-local state and cannot touch
+    /// shared state or enable/disable another actor.
     pub is_local_only: bool,
-    /// True when firing the action can change any atomic proposition observed
-    /// by the contract or health obligations.
+    /// True when firing the action can change any observed atomic proposition.
     pub is_visible: bool,
     /// Optional shared resource identifiers touched by the action.
     pub touched_resources: BTreeSet<u64>,
 }
 
 impl PorActionSig {
-    pub fn local(thread: u32, is_visible: bool) -> Self {
+    pub fn local(actor: u32, is_visible: bool) -> Self {
         Self {
-            thread: Some(thread),
+            actor: Some(actor),
             is_local_only: true,
             is_visible,
             touched_resources: BTreeSet::new(),
         }
     }
 
-    pub fn shared(thread: Option<u32>, is_visible: bool, touched_resources: BTreeSet<u64>) -> Self {
+    pub fn shared(actor: Option<u32>, is_visible: bool, touched_resources: BTreeSet<u64>) -> Self {
         Self {
-            thread,
+            actor,
             is_local_only: false,
             is_visible,
             touched_resources,
@@ -49,13 +48,13 @@ impl PorActionSig {
 
     /// Conservative syntactic independence check between two concurrent actions.
     pub fn is_independent_of(&self, other: &Self) -> bool {
-        let Some(t1) = self.thread else {
+        let Some(a1) = self.actor else {
             return false;
         };
-        let Some(t2) = other.thread else {
+        let Some(a2) = other.actor else {
             return false;
         };
-        if t1 == t2 {
+        if a1 == a2 {
             return false;
         }
         if self.is_local_only || other.is_local_only {
@@ -93,17 +92,17 @@ pub fn select_ample_indices(
         };
     }
 
-    // Group enabled step indices by thread.
-    let mut by_thread: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    // Group enabled step indices by actor.
+    let mut by_actor: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (idx, sig) in enabled.iter().enumerate() {
-        if let Some(tid) = sig.thread {
-            by_thread.entry(tid).or_default().push(idx);
+        if let Some(actor) = sig.actor {
+            by_actor.entry(actor).or_default().push(idx);
         }
     }
 
-    // Prefer deterministic smallest ample set belonging to a single thread whose
+    // Prefer deterministic smallest ample set belonging to a single actor whose
     // steps are strictly local-only and invisible (guarantees C1 + C2).
-    let mut candidates: Vec<Vec<usize>> = by_thread
+    let mut candidates: Vec<Vec<usize>> = by_actor
         .into_values()
         .filter(|idxs| {
             !idxs.is_empty()
@@ -226,7 +225,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::convert::Infallible;
 
-use crate::net::{ArcDir, Net, PlaceId, TransitionId};
+use crate::net::{ArcDir, Net, NetSchema, PlaceId, TransitionId, TransitionPriority};
 use crate::universal::UniversalModel;
 
 use super::{
@@ -260,7 +259,7 @@ pub trait IndependenceRelation<S, A> {
     fn is_visible(&self, state: &S, action: &A) -> bool;
 }
 
-/// Structural 6-arc dependency relation derived from any [`Net<PK, TK, AK>`].
+/// Structural 6-arc dependency relation derived from any [`Net<S>`].
 ///
 /// Captures all `Input`, `Output`, `Read`, `Inhibitor`, `Reset`, and
 /// `Broadcast` conflicts, including `Output`-vs-`Inhibitor`/`Reset`/`Broadcast`.
@@ -278,8 +277,8 @@ pub struct StructuralArcIndependence {
 
 impl StructuralArcIndependence {
     /// Build a conservative 6-arc independence table for `net`.
-    pub fn from_net<PK, TK, AK>(
-        net: &Net<PK, TK, AK>,
+    pub fn from_net<S: NetSchema>(
+        net: &Net<S>,
         visible: HashSet<TransitionId>,
     ) -> Self {
         let n = net.num_transitions();
@@ -343,8 +342,8 @@ pub struct DataVarIndependence {
 
 impl DataVarIndependence {
     /// Build a conservative data-variable independence table from `model`.
-    pub fn from_model<PL, TL>(
-        model: &UniversalModel<PL, TL>,
+    pub fn from_model<PL, TL, PE, TE, AE>(
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
         visible: HashSet<TransitionId>,
     ) -> Self {
         let n = model.net.num_transitions();
@@ -352,12 +351,13 @@ impl DataVarIndependence {
         let mut writes = vec![BTreeSet::new(); n];
         for t in &model.net.transitions {
             let ti = t.id.index();
-            if let Some(data) = &t.kind.data {
-                reads[ti].extend(data.reads_vars.iter().cloned());
-                writes[ti].extend(data.writes_vars.iter().cloned());
+            reads[ti].extend(t.ext.reads_vars.iter().cloned());
+            writes[ti].extend(t.ext.writes_vars.iter().cloned());
+            if let Some(upd) = &t.update {
+                writes[ti].extend(upd.keys().cloned());
             }
             for arc in model.net.arcs_for(t.id) {
-                if let Some(data) = &arc.kind.data {
+                if let Some(data) = &arc.inscription {
                     writes[ti].extend(data.drop_vars.iter().cloned());
                     writes[ti].extend(data.havoc_vars.iter().cloned());
                     if let Some(upd) = &data.update {
@@ -394,19 +394,34 @@ impl<S, A: ActionTransition> IndependenceRelation<S, A> for DataVarIndependence 
 /// Static preemption-priority dependency relation: transitions with distinct
 /// static priorities can preempt each other and are conservatively dependent.
 #[derive(Clone, Debug)]
-pub struct PriorityIndependence {
-    priorities: Vec<i32>,
+pub struct PriorityIndependence<P = i32> {
+    priorities: Vec<P>,
 }
 
-impl PriorityIndependence {
-    /// Build a static-priority independence table from `model`.
-    pub fn from_model<PL, TL>(model: &UniversalModel<PL, TL>) -> Self {
-        let priorities = model.net.transitions.iter().map(|t| t.kind.priority).collect();
+impl<P: Ord> PriorityIndependence<P> {
+    /// Build a static-priority independence table from any [`Net<S>`] whose
+    /// `Priority` implements [`TransitionPriority<Priority = P>`].
+    pub fn from_net<S: NetSchema>(net: &Net<S>) -> Self
+    where
+        S::Priority: TransitionPriority<Priority = P>,
+    {
+        let priorities = net
+            .transitions
+            .iter()
+            .map(|t| t.priority.priority())
+            .collect();
         Self { priorities }
     }
 }
 
-impl<S, A: ActionTransition> IndependenceRelation<S, A> for PriorityIndependence {
+impl PriorityIndependence<i32> {
+    /// Build a static-priority independence table from a [`UniversalModel`].
+    pub fn from_model<PL, TL, PE, TE, AE>(model: &UniversalModel<PL, TL, PE, TE, AE>) -> Self {
+        Self::from_net(&model.net)
+    }
+}
+
+impl<S, A: ActionTransition, P: Ord> IndependenceRelation<S, A> for PriorityIndependence<P> {
     fn are_dependent(&self, _state: &S, a1: &A, a2: &A) -> bool {
         let t1 = a1.transition_id().index();
         let t2 = a2.transition_id().index();

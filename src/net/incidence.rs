@@ -5,44 +5,28 @@
 //! live inside [`Net`]: the net keeps only the minimal index firing needs
 //! (arc positions and the summed input demand), which it can update in place
 //! as arcs are added or reweighted, while this snapshot is the full
-//! both-directions view the structural analyses want, and is rebuilt on
-//! demand.
+//! both-directions view structural analyses want, and is rebuilt on demand.
 //!
 //! # What the matrix captures
 //!
 //! [`IncidenceMatrix`] is the *ordinary token-flow skeleton*
 //!
 //! ```text
-//! C[p, t] = w_post(p, t) − w_pre(p, t)
+//! C[p, t] = w_post(p, t) - w_pre(p, t)
 //! ```
 //!
-//! using only [`ArcDir::Input`] and
-//! [`ArcDir::Output`] weights. Read, inhibitor,
-//! and reset arcs are indexed on [`Incidence`] but do not enter `C`.
+//! using only [`ArcDir::Input`] and [`ArcDir::Output`] weights. Read,
+//! inhibitor, reset, and broadcast arcs are indexed on [`Incidence`] but do not
+//! enter `C`.
 //!
-//! This is enough for P-invariants, T-invariants, and the marking equation
-//! `Δm = C · σ` on the **token counts**. It is intentionally kind-erased:
-//! guards, updates, colors, clocks, and capacity policies are invisible.
-//!
-//! # CVN and future colored nets
-//!
-//! - **Current CVN.** Tokens are still uncolored `usize` counts. Guards and
-//!   variable updates constrain *whether* a transition may fire and how
-//!   `State.extra` changes; they do not change the token-flow weights. `C`
-//!   is therefore the exact incidence matrix of the marking component.
-//!   `C · σ = Δm` is a *necessary* condition on reachable markings, not a
-//!   sufficient one (a guard, a bounded Int domain, or a capacity reject
-//!   can forbid a sequence that the equation allows).
-//! - **True colored Petri nets.** A scalar integer `C` is either the
-//!   incidence of an *unfolding* (one place per color, one transition per
-//!   binding) or an *aggregation* that forgets colors. Color-respecting
-//!   incidence is function-valued (`C(p, t)` maps a binding to a multiset
-//!   of colors) and would be a separate type. Do not encode guards or arc
-//!   inscriptions into this matrix.
+//! This suffices for P-invariants, T-invariants, and the marking equation
+//! `delta_m = C * sigma` on discrete token counts. Schema-specific payloads
+//! (guards, updates, colors, clocks, and capacity policies) are intentionally
+//! erased from `C`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{ArcDir, Net, PlaceId, TransitionId, accumulate};
+use crate::net::{ArcDir, Net, NetSchema, PlaceId, TransitionId, accumulate};
 
 /// Aggregated adjacency of a net, keyed by contiguous place/transition ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +47,7 @@ pub struct Incidence {
 impl Incidence {
     /// Build a snapshot of `net`. Arcs whose endpoints are out of range are
     /// skipped; parallel arcs of the same direction are weight-summed.
-    pub fn of<PK, TK, AK>(net: &Net<PK, TK, AK>) -> Self {
+    pub fn of<S: NetSchema>(net: &Net<S>) -> Self {
         let n_p = net.num_places();
         let n_t = net.num_transitions();
         let mut inc = Self {
@@ -124,12 +108,12 @@ impl Incidence {
         self.pre.len()
     }
 
-    /// Aggregated input weights of `transition` (`•t` with multiplicity).
+    /// Aggregated input weights of `transition` (preset with multiplicity).
     pub fn pre(&self, transition: TransitionId) -> &[(PlaceId, usize)] {
         self.pre.get(transition.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// Aggregated output weights of `transition` (`t•` with multiplicity).
+    /// Aggregated output weights of `transition` (postset with multiplicity).
     pub fn post(&self, transition: TransitionId) -> &[(PlaceId, usize)] {
         self.post.get(transition.index()).map_or(&[], Vec::as_slice)
     }
@@ -180,12 +164,12 @@ impl Incidence {
         self.resets_of.get(place.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// Input weight on `place → transition`, or 0 if none.
+    /// Input weight on `place -> transition`, or 0 if none.
     pub fn pre_weight(&self, place: PlaceId, transition: TransitionId) -> usize {
         weight_of(self.pre(transition), place)
     }
 
-    /// Output weight on `transition → place`, or 0 if none.
+    /// Output weight on `transition -> place`, or 0 if none.
     pub fn post_weight(&self, place: PlaceId, transition: TransitionId) -> usize {
         weight_of(self.post(transition), place)
     }
@@ -196,7 +180,7 @@ impl Incidence {
     }
 }
 
-/// Dense place × transition matrix `C[p, t] = w_post − w_pre` (`i64`).
+/// Dense place x transition matrix `C[p, t] = w_post - w_pre` (`i64`).
 ///
 /// Row-major: index `p * num_transitions + t`. Entries that would not fit
 /// in `i64` saturate at `i64::MAX` / `i64::MIN`.
@@ -280,7 +264,7 @@ impl IncidenceMatrix {
             .map(move |(i, &v)| (PlaceId(i / cols), TransitionId(i % cols), v))
     }
 
-    /// The marking equation `Δm = C · σ`.
+    /// The marking equation `delta_m = C * sigma`.
     ///
     /// `sigma[t]` is the firing count of transition `t`. Returns `None` if
     /// `sigma.len()` is not `num_transitions`.
@@ -317,9 +301,9 @@ impl std::ops::Index<(PlaceId, TransitionId)> for IncidenceMatrix {
         let t = transition.index();
         assert!(
             p < self.rows && t < self.cols,
-            "incidence index ({p}, {t}) out of range {}×{}",
-            self.rows,
-            self.cols
+            "incidence index ({p}, {t}) out of range {rows}x{cols}",
+            rows = self.rows,
+            cols = self.cols
         );
         &self.entries[p * self.cols + t]
     }

@@ -1,20 +1,12 @@
 //! Zero-dependency linear solver interface, P/T state-equation reachability
 //! pruning, and profile-aware structural proof traits.
-//!
-//! UniPN intentionally keeps runtime dependencies limited to `serde`.
-//! [`LinearSolver`] lets downstream systems inject LP/MILP/SMT solvers
-//! (`microlp`, `highs`, `good_lp`, `z3`, …) into UniPN's sound state-equation
-//! builder ([`check_state_equation_reachability`]), while [`StructuralProver`]
-//! provides a profile-aware contract for structural deadlock, mutual-exclusion,
-//! and unreachability provers (such as [`PInvariantProver`] or Siphon/Trap
-//! analyzers).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::{ArcDir, PlaceId};
-use crate::universal::{CapacityPolicy, NodeLabel, ProfileFlag, UnipnProfile, UniversalModel};
+use crate::net::{ArcDir, CapacityPolicy, Marking, Net, NetSchema, NodeLabel, PlaceCapacity, PlaceId};
+use crate::universal::{ProfileFlag, UnipnProfile, UniversalModel};
 
 use super::invariants::{FarkasLimits, InvariantStatus, p_semiflows};
 
@@ -41,7 +33,7 @@ pub struct LinearVarSpec {
     pub obj: f64,
 }
 
-/// Sparse linear constraint `∑ coeff_i * x_{var_i} (<= | = | >=) rhs`.
+/// Sparse linear constraint `sum coeff_i * x_{var_i} (<= | = | >=) rhs`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinearConstraint {
     pub terms: Vec<(usize, f64)>,
@@ -72,7 +64,7 @@ pub trait LinearSolver {
     fn solve(&self, lp: &LinearProgram) -> LinearSolution;
 }
 
-/// Result of checking `M_0 + C·x - drain >= target_ge` via [`LinearSolver`].
+/// Result of checking `M_0 + C*x - drain >= target_ge` via [`LinearSolver`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StateEquationVerdict {
     /// LP relaxation proved no firing sequence can reach `target_ge`.
@@ -85,35 +77,25 @@ pub enum StateEquationVerdict {
     SolverError(String),
 }
 
-/// Sound relaxed P/T state-equation reachability check over any
-/// [`UniversalModel<PL, TL>`] using an injected [`LinearSolver`].
+/// Sound relaxed P/T state-equation reachability check over any [`Net<S>`]
+/// whose place capacity implements [`PlaceCapacity`].
 ///
-/// - Rejects `Parametric` models, symbolic initial markings, and non-uniform
-///   colored/dynamic `Input`/`Output` arc expressions.
-/// - Omits rows for places mutated by `Reset` or non-trivial `Broadcast` arcs
-///   (sound over-approximation for unreachability proofs).
+/// - Omits rows for places mutated by `Reset` or non-trivial `Broadcast` arcs.
 /// - Adds non-negative `drain_p >= 0` slack variables for finite-capacity places
 ///   using [`CapacityPolicy::Clamp`].
-pub fn check_state_equation_reachability<PL, TL, S: LinearSolver>(
-    model: &UniversalModel<PL, TL>,
+pub fn check_net_state_equation_reachability<S, Sol>(
+    net: &Net<S>,
+    initial: &Marking<usize>,
     target_ge: &[(PlaceId, usize)],
-    solver: &S,
-) -> StateEquationVerdict {
-    if model.profiles.has_parametric() {
-        return StateEquationVerdict::SkippedUnsupportedProfile {
-            reason: "parametric models require parameter instantiation before linear checking"
-                .to_string(),
-        };
-    }
-    let Some(m0) = model.initial_count_marking() else {
-        return StateEquationVerdict::SkippedUnsupportedProfile {
-            reason: "symbolic initial marking is not supported by linear state equation"
-                .to_string(),
-        };
-    };
-
+    solver: &Sol,
+) -> StateEquationVerdict
+where
+    S: NetSchema,
+    S::Capacity: PlaceCapacity,
+    Sol: LinearSolver,
+{
     let mut non_conservative: BTreeSet<PlaceId> = BTreeSet::new();
-    for arc in model.net.arcs() {
+    for arc in net.arcs() {
         match arc.direction {
             ArcDir::Reset => {
                 non_conservative.insert(arc.place);
@@ -122,23 +104,11 @@ pub fn check_state_equation_reachability<PL, TL, S: LinearSolver>(
                 non_conservative.insert(arc.place);
                 non_conservative.insert(to);
             }
-            ArcDir::Input | ArcDir::Output => {
-                if let Some(data) = &arc.kind.data
-                    && (!data.input_patterns.is_empty()
-                        || !data.output_terms.is_empty()
-                        || data.arc_expr.is_some())
-                {
-                    return StateEquationVerdict::SkippedUnsupportedProfile {
-                        reason: "colored/dynamic arc expressions are outside the linear state equation"
-                            .to_string(),
-                    };
-                }
-            }
-            ArcDir::Read | ArcDir::Inhibitor => {}
+            ArcDir::Input | ArcDir::Output | ArcDir::Read | ArcDir::Inhibitor => {}
         }
     }
 
-    let num_trans = model.net.num_transitions();
+    let num_trans = net.num_transitions();
     let mut vars: Vec<LinearVarSpec> = (0..num_trans)
         .map(|_| LinearVarSpec {
             lower: 0.0,
@@ -147,21 +117,22 @@ pub fn check_state_equation_reachability<PL, TL, S: LinearSolver>(
         })
         .collect();
 
-    let incidence = model.net.incidence();
+    let incidence = net.incidence();
     let mut constraints = Vec::new();
-    for p in &model.net.places {
+    for p in &net.places {
         if non_conservative.contains(&p.id) {
             continue;
         }
         let mut terms: Vec<(usize, f64)> = Vec::new();
-        for t in model.net.transition_ids() {
+        for t in net.transition_ids() {
             let delta =
                 incidence.post_weight(p.id, t) as f64 - incidence.pre_weight(p.id, t) as f64;
             if delta != 0.0 {
                 terms.push((t.index(), delta));
             }
         }
-        if p.kind.capacity_policy == CapacityPolicy::Clamp && p.kind.capacity.is_some() {
+        if p.capacity.capacity_policy() == CapacityPolicy::Clamp && p.capacity.capacity().is_some()
+        {
             let drain_var = vars.len();
             vars.push(LinearVarSpec {
                 lower: 0.0,
@@ -176,7 +147,7 @@ pub fn check_state_equation_reachability<PL, TL, S: LinearSolver>(
             .map(|&(_, v)| v)
             .max()
             .unwrap_or(0);
-        let init_val = m0.tokens(p.id) as f64;
+        let init_val = initial.tokens(p.id) as f64;
         let rhs = target as f64 - init_val;
         constraints.push(LinearConstraint {
             terms,
@@ -197,6 +168,43 @@ pub fn check_state_equation_reachability<PL, TL, S: LinearSolver>(
         }
         LinearSolution::Error(err) => StateEquationVerdict::SolverError(err),
     }
+}
+
+/// Sound relaxed P/T state-equation reachability check over any
+/// [`UniversalModel`] using an injected [`LinearSolver`].
+pub fn check_state_equation_reachability<PL, TL, PE, TE, AE, Sol: LinearSolver>(
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
+    target_ge: &[(PlaceId, usize)],
+    solver: &Sol,
+) -> StateEquationVerdict {
+    if model.profiles.has_parametric() {
+        return StateEquationVerdict::SkippedUnsupportedProfile {
+            reason: "parametric models require parameter instantiation before linear checking"
+                .to_string(),
+        };
+    }
+    let Some(m0) = model.initial_count_marking() else {
+        return StateEquationVerdict::SkippedUnsupportedProfile {
+            reason: "symbolic initial marking is not supported by linear state equation"
+                .to_string(),
+        };
+    };
+
+    for arc in model.net.arcs() {
+        if matches!(arc.direction, ArcDir::Input | ArcDir::Output)
+            && let Some(data) = &arc.inscription
+            && (!data.input_patterns.is_empty()
+                || !data.output_terms.is_empty()
+                || data.arc_expr.is_some())
+        {
+            return StateEquationVerdict::SkippedUnsupportedProfile {
+                reason: "colored/dynamic arc expressions are outside the linear state equation"
+                    .to_string(),
+            };
+        }
+    }
+
+    check_net_state_equation_reachability(&model.net, &m0, target_ge, solver)
 }
 
 /// Structural verification queries answered by a [`StructuralProver`].
@@ -224,7 +232,7 @@ pub enum StructuralVerdict {
 
 /// Profile-aware structural proof trait covering invariants, Siphon/Trap
 /// deadlock checks, and custom domain provers.
-pub trait StructuralProver<PL = String, TL = String> {
+pub trait StructuralProver<PL = String, TL = String, PE = (), TE = (), AE = ()> {
     /// Human-readable prover identifier.
     fn name(&self) -> &'static str;
 
@@ -232,7 +240,11 @@ pub trait StructuralProver<PL = String, TL = String> {
     fn supported_profiles(&self) -> UnipnProfile;
 
     /// Attempt to prove or refute `prop` structurally on `model`.
-    fn prove(&self, model: &UniversalModel<PL, TL>, prop: &StructuralProperty) -> StructuralVerdict;
+    fn prove(
+        &self,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+        prop: &StructuralProperty,
+    ) -> StructuralVerdict;
 }
 
 /// Built-in [`StructuralProver`] deriving mutual-exclusion and unreachability
@@ -249,7 +261,9 @@ impl PInvariantProver {
     }
 }
 
-impl<PL: NodeLabel, TL: NodeLabel> StructuralProver<PL, TL> for PInvariantProver {
+impl<PL: NodeLabel, TL: NodeLabel, PE, TE, AE> StructuralProver<PL, TL, PE, TE, AE>
+    for PInvariantProver
+{
     fn name(&self) -> &'static str {
         "p-invariant"
     }
@@ -263,7 +277,11 @@ impl<PL: NodeLabel, TL: NodeLabel> StructuralProver<PL, TL> for PInvariantProver
             | ProfileFlag::Color
     }
 
-    fn prove(&self, model: &UniversalModel<PL, TL>, prop: &StructuralProperty) -> StructuralVerdict {
+    fn prove(
+        &self,
+        model: &UniversalModel<PL, TL, PE, TE, AE>,
+        prop: &StructuralProperty,
+    ) -> StructuralVerdict {
         if model.profiles.has_parametric() {
             return StructuralVerdict::Inconclusive {
                 reason: "parametric initial markings require instantiation before P-invariant proof"

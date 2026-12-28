@@ -2,7 +2,7 @@
 //!
 //! Firing a transition needs that transition's arcs, and nothing else. Without
 //! an index every lookup is a scan of the whole arc list, so computing one
-//! state's enabled set costs `|T| · |A|` instead of the sum of the transitions'
+//! state's enabled set costs `|T| * |A|` instead of the sum of the transitions'
 //! own arc counts — the difference between a net that explores in seconds and
 //! one that does not explore at all.
 //!
@@ -12,12 +12,12 @@
 //! A weight change does not move an arc, so only the aggregated demand of the
 //! one transition it belongs to has to be recomputed.
 
-use crate::net::{Arc, ArcDir, PlaceId, TransitionId, accumulate};
+use crate::net::{Arc, ArcDir, NetSchema, PlaceId, TransitionId, accumulate};
 
 /// Arc positions by endpoint, plus each transition's aggregated input demand.
 ///
 /// Built from the arc list alone, so two nets with the same arcs have the same
-/// index; that keeps the derived `PartialEq` on `Net` meaningful.
+/// index; that keeps `PartialEq` on `Net` meaningful.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ArcIndex {
     by_transition: Vec<Vec<usize>>,
@@ -28,7 +28,7 @@ pub(crate) struct ArcIndex {
 }
 
 impl ArcIndex {
-    pub(crate) fn build<AK>(arcs: &[Arc<AK>]) -> Self {
+    pub(crate) fn build<S: NetSchema>(arcs: &[Arc<S>]) -> Self {
         let mut index = Self::default();
         for position in 0..arcs.len() {
             index.insert(arcs, position);
@@ -37,7 +37,7 @@ impl ArcIndex {
     }
 
     /// Index the arc at `position`, which must be the last one pushed.
-    pub(crate) fn insert<AK>(&mut self, arcs: &[Arc<AK>], position: usize) {
+    pub(crate) fn insert<S: NetSchema>(&mut self, arcs: &[Arc<S>], position: usize) {
         let arc = &arcs[position];
         let t = arc.transition.index();
         let p = arc.place.index();
@@ -57,7 +57,7 @@ impl ArcIndex {
 
     /// Recompute the aggregated demand of `transition` after one of its arcs
     /// changed weight.
-    pub(crate) fn refresh_demand<AK>(&mut self, arcs: &[Arc<AK>], transition: TransitionId) {
+    pub(crate) fn refresh_demand<S: NetSchema>(&mut self, arcs: &[Arc<S>], transition: TransitionId) {
         let Some(positions) = self.by_transition.get(transition.index()) else {
             return;
         };

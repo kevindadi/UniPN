@@ -35,7 +35,7 @@ pub struct StutteringWitness<L> {
     pub failed_action: Option<L>,
 }
 
-/// Witness of a silent (`τ`) divergence cycle while holding a lock.
+/// Witness of a silent (`tau`) divergence cycle inside a marked state region.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DivergenceWitness {
     pub prefix_states: Vec<usize>,
@@ -51,7 +51,7 @@ pub struct StutteringResult<L> {
     pub simulation_witness: Option<StutteringWitness<L>>,
     pub deadlocked_impl_states: Vec<usize>,
     pub spec_has_deadlock: bool,
-    pub lock_divergences: Vec<DivergenceWitness>,
+    pub tau_divergences: Vec<DivergenceWitness>,
 }
 
 /// Check branch-pruning stuttering (weak simulation) refinement between an
@@ -69,8 +69,8 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
     spec_edges: &[(usize, usize, Option<L>)],
     impl_deadlock: impl Fn(usize) -> bool,
     spec_deadlock: impl Fn(usize) -> bool,
-    impl_holds_lock: impl Fn(usize) -> bool,
-    spec_has_lock_tau_cycle: bool,
+    impl_divergence_state: impl Fn(usize) -> bool,
+    spec_has_tau_divergence: bool,
 ) -> StutteringResult<L> {
     if impl_num_states == 0
         || impl_initial >= impl_num_states
@@ -82,7 +82,7 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
             simulation_witness: None,
             deadlocked_impl_states: Vec::new(),
             spec_has_deadlock: false,
-            lock_divergences: Vec::new(),
+            tau_divergences: Vec::new(),
         };
     }
 
@@ -286,15 +286,15 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
         ))
     };
 
-    // 6. Lock-divergence check: reachable `τ`-cycles in impl while holding a lock.
-    let lock_divergences = if spec_has_lock_tau_cycle {
+    // 6. Silent divergence check: reachable `tau`-cycles inside marked divergence states.
+    let tau_divergences = if spec_has_tau_divergence {
         Vec::new()
     } else {
-        find_lock_tau_divergences(
+        find_tau_divergences(
             &impl_compact_to_orig,
             &impl_adj,
             &impl_bfs_parent,
-            &impl_holds_lock,
+            &impl_divergence_state,
         )
     };
 
@@ -303,7 +303,7 @@ pub fn check_stuttering_refinement<L: Clone + Eq + Hash>(
         simulation_witness,
         deadlocked_impl_states,
         spec_has_deadlock,
-        lock_divergences,
+        tau_divergences,
     }
 }
 
@@ -319,8 +319,8 @@ pub fn check_net_refinement<S1, A1, S2, A2, L>(
     spec_label: impl Fn(TransitionId) -> Option<L>,
     impl_deadlock: impl Fn(&S1) -> bool,
     spec_deadlock: impl Fn(&S2) -> bool,
-    impl_holds_lock: impl Fn(&S1) -> bool,
-    spec_holds_lock: impl Fn(&S2) -> bool,
+    impl_divergence_state: impl Fn(&S1) -> bool,
+    spec_divergence_state: impl Fn(&S2) -> bool,
 ) -> StutteringResult<L>
 where
     A1: ActionTransition,
@@ -341,11 +341,11 @@ where
         .map(|(src, dst, a)| (*src, *dst, spec_label(a.transition_id())))
         .collect();
 
-    let spec_has_lock_tau_cycle = has_reachable_lock_tau_cycle(
+    let spec_has_tau_divergence = has_reachable_tau_cycle(
         spec_graph.states.len(),
         spec_graph.initial,
         &spec_edges,
-        |s| spec_holds_lock(&spec_graph.states[s]),
+        |s| spec_divergence_state(&spec_graph.states[s]),
     );
 
     let mut impl_blocked = vec![false; impl_graph.states.len()];
@@ -370,8 +370,8 @@ where
         &spec_edges,
         |s| impl_blocked[s] && impl_deadlock(&impl_graph.states[s]),
         |s| spec_blocked[s] && spec_deadlock(&spec_graph.states[s]),
-        |s| impl_holds_lock(&impl_graph.states[s]),
-        spec_has_lock_tau_cycle,
+        |s| impl_divergence_state(&impl_graph.states[s]),
+        spec_has_tau_divergence,
     )
 }
 
@@ -588,11 +588,11 @@ fn build_witness_from_belief_chain<L: Clone>(
 
 // ──────────────────── Lock-Holding τ-Divergence Detection ────────────────────
 
-fn find_lock_tau_divergences(
+fn find_tau_divergences(
     impl_compact_to_orig: &[usize],
     impl_adj: &[Vec<(usize, Option<usize>, usize)>],
     impl_bfs_parent: &[Option<(usize, Option<usize>, usize)>],
-    impl_holds_lock: &impl Fn(usize) -> bool,
+    impl_divergence_state: &impl Fn(usize) -> bool,
 ) -> Vec<DivergenceWitness> {
     let n = impl_compact_to_orig.len();
     let mut tau_edges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
@@ -600,7 +600,7 @@ fn find_lock_tau_divergences(
     let mut active = vec![false; n];
 
     for u in 0..n {
-        if impl_holds_lock(impl_compact_to_orig[u]) {
+        if impl_divergence_state(impl_compact_to_orig[u]) {
             active[u] = true;
         }
     }
@@ -667,11 +667,11 @@ fn find_lock_tau_divergences(
     witnesses
 }
 
-fn has_reachable_lock_tau_cycle<L>(
+fn has_reachable_tau_cycle<L>(
     num_states: usize,
     initial: usize,
     edges: &[(usize, usize, Option<L>)],
-    holds_lock: impl Fn(usize) -> bool,
+    in_region: impl Fn(usize) -> bool,
 ) -> bool {
     if num_states == 0 || initial >= num_states {
         return false;
@@ -700,7 +700,7 @@ fn has_reachable_lock_tau_cycle<L>(
     }
 
     let active: Vec<bool> = (0..num_states)
-        .map(|s| reachable[s] && holds_lock(s))
+        .map(|s| reachable[s] && in_region(s))
         .collect();
     let sccs = tarjan_sccs(num_states, &tau_adj, &active);
     sccs.into_iter()

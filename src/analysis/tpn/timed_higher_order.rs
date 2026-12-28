@@ -11,12 +11,11 @@ use std::fmt;
 use crate::analysis::{
     AnalysisConfig, ReachabilityGraph, TransitionSystem, explore_ts,
 };
-use crate::net::TransitionId;
+use crate::net::{Interval, TransitionId, TransitionTiming};
 use crate::universal::exec_hlpn::{
     FiredMode, HigherOrderConfig, HigherOrderDiagnostics, HigherOrderError, HigherOrderNetView,
     HigherOrderState,
 };
-use crate::universal::interval::Interval;
 use crate::universal::lpn::UniversalModel;
 
 use super::dbm::Overflow;
@@ -62,16 +61,16 @@ impl From<Overflow> for TimedHigherOrderError {
 ///
 /// Static untimed preemption priority is always disabled inside this adapter
 /// because untimed priority cannot preempt dense-time interval feasibility.
-pub struct TimedHigherOrderSpace<'a, PL = String, TL = String> {
-    model: &'a UniversalModel<PL, TL>,
-    view: HigherOrderNetView<'a, PL, TL>,
+pub struct TimedHigherOrderSpace<'a, PL = String, TL = String, PE = (), TE = (), AE = ()> {
+    model: &'a UniversalModel<PL, TL, PE, TE, AE>,
+    view: HigherOrderNetView<'a, PL, TL, PE, TE, AE>,
     newly_enabled: NewlyEnabled,
 }
 
-impl<'a, PL, TL> TimedHigherOrderSpace<'a, PL, TL> {
+impl<'a, PL, TL, PE, TE, AE> TimedHigherOrderSpace<'a, PL, TL, PE, TE, AE> {
     /// Validate `model` and construct a joint timed higher-order adapter.
     pub fn new(
-        model: &'a UniversalModel<PL, TL>,
+        model: &'a UniversalModel<PL, TL, PE, TE, AE>,
         mut ho_config: HigherOrderConfig,
         newly_enabled: NewlyEnabled,
     ) -> Result<Self, HigherOrderError> {
@@ -88,8 +87,7 @@ impl<'a, PL, TL> TimedHigherOrderSpace<'a, PL, TL> {
         self.model
             .net
             .transition(t)
-            .and_then(|tr| tr.kind.timing.as_ref())
-            .map_or_else(|| Interval::unbounded(0), |ts| ts.interval)
+            .map_or_else(|| Interval::unbounded(0), |tr| tr.timing.firing_interval())
     }
 
     fn canonical_enabled(&self, state: &HigherOrderState) -> Vec<FiredMode> {
@@ -118,7 +116,7 @@ impl<'a, PL, TL> TimedHigherOrderSpace<'a, PL, TL> {
     }
 }
 
-impl<PL, TL> TransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
+impl<PL, TL, PE, TE, AE> TransitionSystem for TimedHigherOrderSpace<'_, PL, TL, PE, TE, AE> {
     type State = HigherOrderStateClass;
     type Action = FiredMode;
 
@@ -168,7 +166,9 @@ impl<PL, TL> TransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
     }
 }
 
-impl<PL, TL> crate::analysis::ObservableTransitionSystem for TimedHigherOrderSpace<'_, PL, TL> {
+impl<PL, TL, PE, TE, AE> crate::analysis::ObservableTransitionSystem
+    for TimedHigherOrderSpace<'_, PL, TL, PE, TE, AE>
+{
     type Event = crate::analysis::StepDiagnostic;
 
     fn fire_observed<O: crate::analysis::StepObserver<Self::Event>>(
@@ -192,14 +192,14 @@ impl<PL, TL> crate::analysis::ObservableTransitionSystem for TimedHigherOrderSpa
 
 /// Explore the joint dense-time + higher-order state-class graph of `model`
 /// using any pluggable [`StateExplorer`](crate::analysis::StateExplorer).
-pub fn timed_higher_order_graph_with<'a, PL, TL, E>(
-    model: &'a UniversalModel<PL, TL>,
+pub fn timed_higher_order_graph_with<'a, PL, TL, PE, TE, AE, E>(
+    model: &'a UniversalModel<PL, TL, PE, TE, AE>,
     ho: HigherOrderConfig,
     newly_enabled: NewlyEnabled,
     explorer: &E,
 ) -> Result<Result<E::Graph, E::Error>, TimedHigherOrderError>
 where
-    E: crate::analysis::StateExplorer<TimedHigherOrderSpace<'a, PL, TL>>,
+    E: crate::analysis::StateExplorer<TimedHigherOrderSpace<'a, PL, TL, PE, TE, AE>>,
 {
     let space = TimedHigherOrderSpace::new(model, ho, newly_enabled)?;
     let initial = space.initial_class()?;
@@ -207,8 +207,8 @@ where
 }
 
 /// Explore the joint dense-time + higher-order state-class graph of `model`.
-pub fn timed_higher_order_graph<PL, TL>(
-    model: &UniversalModel<PL, TL>,
+pub fn timed_higher_order_graph<PL, TL, PE, TE, AE>(
+    model: &UniversalModel<PL, TL, PE, TE, AE>,
     analysis: &AnalysisConfig,
     ho: HigherOrderConfig,
     newly_enabled: NewlyEnabled,
@@ -222,7 +222,7 @@ pub fn timed_higher_order_graph<PL, TL>(
     Ok(graph)
 }
 
-impl<PL, TL> UniversalModel<PL, TL> {
+impl<PL, TL, PE, TE, AE> UniversalModel<PL, TL, PE, TE, AE> {
     /// Explore this model with joint dense-time DBM and higher-order (DPN /
     /// numeric-token CPN) semantics under binding-level clocks.
     pub fn explore_timed_higher_order(
