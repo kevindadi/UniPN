@@ -5,8 +5,9 @@ use libfuzzer_sys::fuzz_target;
 use unipn::analysis::invariants::{FarkasLimits, p_semiflows, t_semiflows};
 use unipn::analysis::tpn::{TpnSemantics, state_class_graph};
 use unipn::{
-    AnalysisConfig, ArcDir, CapacityPolicy, ExternalCodec, Interval, JsonCodec, TimingSpec,
-    UniversalArc, UniversalBuilder, UniversalPlace, UniversalTransition,
+    AnalysisConfig, ArcDir, BoundedCapacity, CapacityPolicy, ExternalCodec, Interval, JsonCodec,
+    TimingSpec, TokenInit, UniversalArcExt, UniversalBuilder, UniversalPlaceExt,
+    UniversalTransitionExt,
 };
 
 #[derive(Arbitrary, Debug)]
@@ -51,19 +52,26 @@ fuzz_target!(|data: &[u8]| {
         } else {
             CapacityPolicy::Clamp
         };
-        places.push(b.add_marked_place(
+        places.push(b.add_place_with(
             format!("p{i}"),
-            UniversalPlace::labeled(format!("P{i}")).with_capacity(cap, policy),
-            tok,
+            format!("P{i}"),
+            BoundedCapacity::new(cap, policy),
+            UniversalPlaceExt::default(),
+            TokenInit::Count(tok),
         ));
     }
     let mut trs = Vec::with_capacity(nt);
     for i in 0..nt {
         let prio = spec.priorities.get(i).copied().unwrap_or(0) as i32;
-        let kind = UniversalTransition::labeled(format!("T{i}"))
-            .with_priority(prio)
-            .with_timing(TimingSpec::interval(Interval::closed(0, (i as u64) + 1)));
-        trs.push(b.add_transition(format!("t{i}"), kind));
+        trs.push(b.add_transition_with(
+            format!("t{i}"),
+            format!("T{i}"),
+            prio,
+            Some(TimingSpec::interval(Interval::closed(0, (i as u64) + 1))),
+            None,
+            None,
+            UniversalTransitionExt::default(),
+        ));
     }
     let mut seen_bcast = std::collections::BTreeSet::new();
     for arc in spec.arcs.iter().take(12) {
@@ -89,7 +97,15 @@ fuzz_target!(|data: &[u8]| {
         } else {
             (arc.weight as usize % 3) + 1
         };
-        b.add_arc(p, t, dir, weight, UniversalArc::default());
+        b.add_arc_with(
+            p,
+            t,
+            dir,
+            weight,
+            None,
+            None,
+            UniversalArcExt::default(),
+        );
     }
 
     let model = b.build_model();
