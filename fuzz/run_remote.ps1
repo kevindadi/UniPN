@@ -1,7 +1,7 @@
 param(
     [string]$Remote = $env:UNIPN_FUZZ_REMOTE,
     [string]$RemoteDir = $(if ($env:UNIPN_FUZZ_DIR) { $env:UNIPN_FUZZ_DIR } else { '~/unipn-fuzz' }),
-    [string[]]$Targets = @('fuzz_xml', 'fuzz_codecs', 'fuzz_net_engines'),
+    [string[]]$Targets = @('fuzz_xml', 'fuzz_codecs', 'fuzz_universal_engines', 'fuzz_schema_generics'),
     [int]$Seconds = 30,
     [int]$Jobs = 8,
     [switch]$IncludeProptest,

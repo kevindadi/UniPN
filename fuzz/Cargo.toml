@@ -29,8 +29,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "fuzz_net_engines"
-path = "fuzz_targets/fuzz_net_engines.rs"
+name = "fuzz_universal_engines"
+path = "fuzz_targets/fuzz_universal_engines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_schema_generics"
+path = "fuzz_targets/fuzz_schema_generics.rs"
 test = false
 doc = false
 bench = false

@@ -147,3 +147,5 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo clippy --all-targets --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
+
+Coverage-guided `cargo-fuzz` targets (`fuzz_xml`, `fuzz_codecs`, `fuzz_universal_engines`, `fuzz_schema_generics`) live under `fuzz/` for Linux/nightly runs or SSH offloading via `fuzz/run_remote.ps1` / `fuzz/run_remote.sh` (`UNIPN_FUZZ_REMOTE=user@linux-host`).

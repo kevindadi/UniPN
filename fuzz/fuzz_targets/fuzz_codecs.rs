@@ -26,5 +26,17 @@ fuzz_target!(|data: &[u8]| {
             "codec '{}' imported an invalid model",
             codec.format_id()
         );
+        if let Ok((json, _, exp_deg)) = JsonCodec.export(&model) {
+            assert!(
+                exp_deg.is_exact(),
+                "JsonCodec export of model imported by '{}' must be exact",
+                codec.format_id()
+            );
+            let (round, _, imp_deg) = JsonCodec
+                .import(&json)
+                .expect("exported JSON model must re-import");
+            assert!(imp_deg.is_exact());
+            assert_eq!(round, model);
+        }
     }
 });

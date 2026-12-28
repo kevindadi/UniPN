@@ -31,7 +31,7 @@ if [ $# -ge 1 ]; then shift; fi
 if [ $# -ge 1 ]; then
     TARGETS="$*"
 else
-    TARGETS="fuzz_xml fuzz_codecs fuzz_net_engines"
+    TARGETS="fuzz_xml fuzz_codecs fuzz_universal_engines fuzz_schema_generics"
 fi
 
 INCLUDE_PROPTEST="${INCLUDE_PROPTEST:-0}"
